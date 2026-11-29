@@ -41,8 +41,10 @@ Frame parameters
                          window including the title bar, tinted.
   ns-background-glitch   Now and then the background image drifts out
                          of focus, breaks up like damaged video, pushes
-                         in on a random point, or scrolls off to the
-                         right and round into place with a bounce.
+                         in on a random point, or breaks up and whips
+                         off to the right and round, stopping dead.
+                         A burst mixes one or more of the kinds
+                         allowed, each starting at its own moment.
                          Plist: :interval, :intensity, :style (drift,
                          hard, zoom, scroll, both, all, or a list).
   ns-crt                 A CRT: scanlines, phosphor mask, curvature.

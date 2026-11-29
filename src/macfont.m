@@ -3031,7 +3031,7 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
              blend, or it would stack on the cleared background.  */
           CGColorRef refcol
             = get_cgcolor_alpha (NS_FACE_BACKGROUND (face),
-                                 f->alpha_background);
+                                 NS_BACKGROUND_ALPHA (f, NS_FACE_BACKGROUND (face)));
           CGContextSetFillColorWithColor (context, refcol);
           CGColorRelease (refcol);
           CGContextSetBlendMode (context, kCGBlendModeCopy);

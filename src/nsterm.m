@@ -2363,6 +2363,17 @@ ns_defined_color (struct frame *f,
   NSColor *col;
   NSTRACE_WHEN (NSTRACE_GROUP_COLOR, "ns_defined_color");
 
+  if (sizeof color_def->pixel > 4 && name[0] == '#'
+      && strspn (name + 1, "0123456789abcdefABCDEF") == 8 && !name[9])
+    {
+      unsigned long rgba = strtoul (name + 1, NULL, 16);
+      color_def->red = ((rgba >> 24) & 255) * 257;
+      color_def->green = ((rgba >> 16) & 255) * 257;
+      color_def->blue = ((rgba >> 8) & 255) * 257;
+      color_def->pixel = NS_EXPLICIT_ALPHA | ((rgba & 255) << 24) | (rgba >> 8);
+      return true;
+    }
+
   block_input ();
   if (ns_get_color (name, &col) != 0) /* Color not found  */
     {
@@ -2813,9 +2824,9 @@ ns_background_color (struct frame *f, unsigned long pixel)
 {
   NSColor *col = [NSColor colorWithUnsignedLong: pixel];
 
-  if (f->alpha_background < 1.0)
-    col = [col colorWithAlphaComponent:
-                 [col alphaComponent] * f->alpha_background];
+  double alpha = NS_BACKGROUND_ALPHA (f, pixel);
+  if (alpha < 1.0)
+    col = [col colorWithAlphaComponent:[col alphaComponent] * alpha];
   return col;
 }
 
@@ -7960,11 +7971,132 @@ glitch_random (void)
     }
 }
 
-/* One event: a drift out of focus and back; a hard glitch whose
-   broken frames hold and jump like a failing decoder's, after which
-   the lens hunts back into focus; a zoom in on some point of the
-   image and out again; or a scroll, in which the image runs off to
-   the right, comes round from the left and bounces into place.  */
+/* One kind of glitch within a burst: it begins START seconds in and
+   runs LEN seconds, then SETTLE more while it recovers.  A broken
+   frame holds until HOLD, showing TEAR, BLOCKS, SPLIT and FOCUS
+   drawn with SEED.  */
+typedef struct
+{
+  int kind;
+  double start, len, settle, hold;
+  double reach, depth, flick, chroma, lead, widths;
+  float seed, tear, blocks, split, focus;
+} GlitchPart;
+
+/* Break PART up afresh once its frame has held long enough, at
+   strength E, and lay it onto U.  */
+static void
+glitch_break (GlitchPart *p, double t, double e, EffectUniforms *u)
+{
+  if (t >= p->hold)
+    {
+      BOOL clean = glitch_random () < 0.25;
+
+      p->hold = t + (1 + arc4random_uniform (5)) / 60.0;
+      p->seed = arc4random_uniform (65536);
+      p->tear = clean ? 0 : e * glitch_random ();
+      p->blocks = clean || glitch_random () < 0.4 ? 0 : e * glitch_random ();
+      p->split = e * (clean ? 0.15 : 0.3 + 0.7 * glitch_random ());
+      /* Now and then the lens loses the picture for a frame.  */
+      p->focus = glitch_random () < 0.15 ? e * 0.6 : 0;
+    }
+  u->seed = p->seed;
+  u->tear = fmax (u->tear, p->tear);
+  u->blocks = fmax (u->blocks, p->blocks);
+  u->split = fmax (u->split, p->split);
+  u->focus = fmax (u->focus, p->focus);
+  u->noise = fmax (u->noise, e);
+}
+
+/* Lay PART, T seconds into it, onto U.  */
+static void
+glitch_part (GlitchPart *p, double t, double intensity, EffectUniforms *u)
+{
+  switch (p->kind)
+    {
+    case GLITCH_ZOOM:
+      {
+        /* In quickly, a slow creep closer, out quickly.  */
+        double q = t / p->len;
+        double in = fmin (q / 0.12, 1), out = fmin ((1 - q) / 0.12, 1);
+
+        in *= in * (3 - 2 * in);
+        out *= out * (3 - 2 * out);
+        u->zoom = p->reach * in * out * (1 + 0.2 * q);
+        break;
+      }
+
+    case GLITCH_SCROLL:
+      if (t < p->lead)
+        {
+          /* The signal breaks up harder and harder, shaking.  */
+          double e = t / p->lead;
+
+          glitch_break (p, t, e, u);
+          u->scroll = 0.004 * (glitch_random () - 0.5) * e * intensity;
+        }
+      else if (t < p->len)
+        {
+          /* Away fast: a quick start, then full speed, smeared.  */
+          double q = (t - p->lead) / (p->len - p->lead);
+
+          u->scroll = p->widths * (q < 0.2 ? q * q / 0.4 : q - 0.1) / 0.9;
+          glitch_break (p, t, 0.5, u);
+          u->split = fmax (u->split, 0.8);
+        }
+      else
+        {
+          /* Stopped dead: a jolt, a broken frame or two, then still.  */
+          double x = (t - p->len) / p->settle;
+
+          u->scroll = (p->widths
+                       + 0.012 * exp (-8 * x) * sin (30 * x) * intensity);
+          if (x < 0.15)
+            glitch_break (p, t, 1, u);
+          u->noise = fmax (u->noise, 0.5 * (1 - x));
+        }
+      break;
+
+    case GLITCH_HARD:
+      if (t < p->len)
+        glitch_break (p, t, sqrt (sin (M_PI * t / p->len)), u);
+      else
+        {
+          /* The lens hunts back into focus.  */
+          double x = (t - p->len) / p->settle;
+          double f = 0.7 * sin (M_PI * x) * (1 - x);
+
+          u->focus = fmax (u->focus, f);
+          u->split = fmax (u->split, f * 0.5);
+          u->noise = fmax (u->noise, 0.4 * (1 - x));
+        }
+      break;
+
+    default:
+      {
+        double s = sin (M_PI * t / p->len);
+        /* A drift sometimes cracks for a few frames at its softest.  */
+        BOOL crack = p->flick >= 0 && fabs (t - p->flick) < 0.05;
+
+        u->focus = fmax (u->focus, p->depth * s * s);
+        u->split = fmax (u->split, crack ? 1 : p->chroma * s * s);
+        u->noise = fmax (u->noise, 0.4 * s * s);
+        if (crack)
+          {
+            u->tear = fmax (u->tear, 0.7);
+            u->blocks = fmax (u->blocks, 0.5);
+            u->seed = p->seed;
+          }
+      }
+    }
+}
+
+/* One event, mixing one or more of the kinds allowed, each at its own
+   moment: a drift out of focus and back; a hard glitch whose broken
+   frames hold and jump like a failing decoder's, after which the lens
+   hunts back into focus; a zoom in on some point of the image and out
+   again; or a scroll, in which the picture breaks up, whips off to
+   the right, comes round from the left and stops dead in place.  */
 - (void)burst
 {
   [self performSelectorOnMainThread: @selector (fitDrawable)
@@ -7973,100 +8105,82 @@ glitch_random (void)
 
   EffectUniforms u = [self uniforms];
 
-  if (u.size[0] < 1 || u.size[1] < 1)
+  if (u.size[0] < 1 || u.size[1] < 1 || !(kinds & GLITCH_ALL))
     return;
 
-  int kind;
+  GlitchPart parts[4];
+  int n = 0;
+  double first = 2, end = 0;
 
-  if (!(kinds & GLITCH_ALL))
-    return;
-  do
-    kind = 1 << arc4random_uniform (4);
-  while (!(kinds & kind));
+  for (int kind = GLITCH_DRIFT; kind <= GLITCH_SCROLL; kind <<= 1)
+    if ((kinds & kind) && glitch_random () < 0.45)
+      parts[n++].kind = kind;
+  if (!n)
+    {
+      int kind;
 
-  BOOL hard = kind == GLITCH_HARD;
-  double len = (hard ? 0.3 + glitch_random () * 0.9
-                : kind == GLITCH_ZOOM ? 2.5 + glitch_random () * 2.5
-                : kind == GLITCH_SCROLL ? 1.6 + glitch_random () * 0.8
-                : 1.8 + glitch_random () * 1.8);
-  double settle = hard ? 0.7 : 0;
-  /* How far a zoom magnifies, less one.  */
-  double reach = (0.4 + glitch_random () * 1.2) * intensity;
+      do
+        kind = 1 << arc4random_uniform (4);
+      while (!(kinds & kind));
+      parts[n++].kind = kind;
+    }
 
   u.centre[0] = 0.15 + glitch_random () * 0.7;
   u.centre[1] = 0.15 + glitch_random () * 0.7;
-  double depth = 0.5 + glitch_random () * 0.5;
-  /* A drift sometimes cracks for a few frames at its softest.  */
-  double flick = (!hard && glitch_random () < 0.4
-                  ? len * (0.35 + glitch_random () * 0.3) : -1);
-  float flick_seed = arc4random_uniform (65536);
-  double start = CACurrentMediaTime (), hold = 0;
+  for (int i = 0; i < n; i++)
+    {
+      GlitchPart *p = &parts[i];
 
-  for (double t = 0; t < len + settle && !atomic_load (&stopped);
+      p->start = glitch_random () * 1.5;
+      p->settle = p->hold = 0;
+      p->seed = arc4random_uniform (65536);
+      p->tear = p->blocks = p->split = p->focus = 0;
+      switch (p->kind)
+        {
+        case GLITCH_HARD:
+          p->len = 0.2 + glitch_random () * 1.2;
+          p->settle = 0.4 + glitch_random () * 0.6;
+          break;
+        case GLITCH_ZOOM:
+          p->len = 1.5 + glitch_random () * 3.5;
+          /* How far it magnifies, less one.  */
+          p->reach = (0.2 + glitch_random () * 1.6) * intensity;
+          break;
+        case GLITCH_SCROLL:
+          p->lead = 0.3 + glitch_random () * 0.6;
+          p->len = p->lead + 0.35 + glitch_random () * 0.45;
+          p->settle = 0.35;
+          p->widths = 1 + arc4random_uniform (2);
+          break;
+        default:
+          p->len = 1.2 + glitch_random () * 2.8;
+          p->depth = 0.3 + glitch_random () * 0.7;
+          p->chroma = 0.15 + glitch_random () * 0.45;
+          p->flick = (glitch_random () < 0.4
+                      ? p->len * (0.35 + glitch_random () * 0.3) : -1);
+        }
+      first = fmin (first, p->start);
+    }
+  for (int i = 0; i < n; i++)
+    {
+      parts[i].start -= first;
+      end = fmax (end, parts[i].start + parts[i].len + parts[i].settle);
+    }
+
+  double start = CACurrentMediaTime ();
+
+  for (double t = 0; t < end && !atomic_load (&stopped);
        t = CACurrentMediaTime () - start)
     {
       u.time = t;
-      if (kind == GLITCH_ZOOM)
+      u.focus = u.split = u.tear = u.blocks = u.noise = u.zoom = u.scroll = 0;
+      for (int i = 0; i < n; i++)
         {
-          /* In quickly, a slow creep closer, out quickly.  */
-          double p = t / len;
-          double in = fmin (p / 0.12, 1), out = fmin ((1 - p) / 0.12, 1);
+          double lt = t - parts[i].start;
 
-          in *= in * (3 - 2 * in);
-          out *= out * (3 - 2 * out);
-          u.zoom = reach * in * out * (1 + 0.2 * p);
+          if (lt >= 0 && lt < parts[i].len + parts[i].settle)
+            glitch_part (&parts[i], lt, intensity, &u);
         }
-      else if (kind == GLITCH_SCROLL)
-        {
-          /* Gathering speed over one width of the image, then past the
-             mark and back, shaking, until it rests where it began.  */
-          double q = t / len / 0.7, r = (q - 1) * 0.7 / 0.3;
-
-          u.scroll = (q < 1 ? q * q
-                      : 1 + (0.05 * sin (6 * M_PI * r)
-                             + 0.006 * (glitch_random () - 0.5) * (1 - r))
-                            * exp (-5 * r) * intensity);
-        }
-      else if (hard && t < len)
-        {
-          double e = sqrt (sin (M_PI * t / len));
-
-          if (t >= hold)
-            {
-              BOOL clean = glitch_random () < 0.25;
-
-              hold = t + (1 + arc4random_uniform (5)) / 60.0;
-              u.seed = arc4random_uniform (65536);
-              u.tear = clean ? 0 : e * glitch_random ();
-              u.blocks = clean || glitch_random () < 0.4 ? 0 : e * glitch_random ();
-              u.split = e * (clean ? 0.15 : 0.3 + 0.7 * glitch_random ());
-              /* Now and then the lens loses the picture for a frame.  */
-              u.focus = glitch_random () < 0.15 ? e * 0.6 : 0;
-            }
-          u.noise = e;
-        }
-      else if (hard)
-        {
-          double x = (t - len) / settle;
-
-          u.tear = u.blocks = 0;
-          u.focus = 0.7 * sin (M_PI * x) * (1 - x);
-          u.split = u.focus * 0.5;
-          u.noise = 0.4 * (1 - x);
-        }
-      else
-        {
-          double s = sin (M_PI * t / len);
-          BOOL crack = flick >= 0 && fabs (t - flick) < 0.05;
-
-          u.focus = depth * s * s;
-          u.split = crack ? 1 : 0.35 * s * s;
-          u.noise = 0.4 * s * s;
-          u.tear = crack ? 0.7 : 0;
-          u.blocks = crack ? 0.5 : 0;
-          u.seed = flick_seed;
-        }
-
       [self render: &u wait: !visible];
       [self show: YES];
       [NSThread sleepForTimeInterval: 1.0 / 60];
@@ -8079,7 +8193,6 @@ glitch_random (void)
   if (!look.crt)
     [self show: NO];
 }
-
 @end
 
 static void
@@ -13966,7 +14079,8 @@ respectively.  */);
   Vns_drag_motion_function = Qns_handle_drag_motion;
 
   /* Tell Emacs about this window system.  */
-  Fprovide (Qns, Qnil);
+  Fprovide (Qns, sizeof (unsigned long) > 4
+            ? list1 (intern_c_string ("rgba-face-colors")) : Qnil);
 
   DEFSYM (Qcocoa, "cocoa");
   DEFSYM (Qgnustep, "gnustep");

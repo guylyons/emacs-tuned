@@ -1200,6 +1200,12 @@ extern Lisp_Object ns_list_fonts (struct frame *f, Lisp_Object pattern,
 extern void ns_clear_frame (struct frame *f);
 extern void ns_update_alpha_background (struct frame *f);
 #ifdef __OBJC__
+/* Face pixels use ARGB in the low 32 bits.  An explicit #RRGGBBAA
+   already supplies its opacity, including when AA is ff.  */
+#define NS_EXPLICIT_ALPHA (UINT64_C (1) << 32)
+#define NS_BACKGROUND_ALPHA(f, pixel) \
+  (((pixel) & NS_EXPLICIT_ALPHA) ? 1.0 : (f)->alpha_background)
+
 extern NSColor *ns_background_color (struct frame *f, unsigned long pixel);
 #endif
 
