@@ -3110,39 +3110,55 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
         }
 
       /* `ns-text-shadow': a halo, by default in the face's background
-         colour, which the text was chosen to be read against.  The
-         glyphs of the halo passes are drawn far off to the side and
-         only their shadow is moved back under the text, so the text
-         itself is drawn once and keeps its weight.  */
+         colour, which the text was chosen to be read against.  For
+         typical blur radii (<= 4pt), draw an 8-tap radial ring of
+         cached glyph bitmaps instead of CGContextSetShadowWithColor,
+         which avoids CoreGraphics's per-string vImage Gaussian blur
+         and GCD dispatch_apply thread wakeups.  For larger blurs,
+         fall back to the off-screen shadow pass.  */
       struct ns_output *out = FRAME_OUTPUT_DATA (f);
       int passes = 1, halo_passes = 0;
+      bool radial_halo = false;
+      double radial_r = 0;
+      CGColorRef radial_col = NULL;
       /* Further than any surface is wide.  */
       const CGFloat away = 100000;
       CGSize offset = CGSizeZero;
       if (out->text_shadow > 0 && out->text_shadow_strength > 0
           && f->alpha_background < 1.0 && s->hl != DRAW_CURSOR && face)
         {
-          /* At the default strength, two blurred copies: one is too
-             faint to read against.  */
-          double copies = 2 * out->text_shadow_strength;
-          halo_passes = ceil (copies);
-          passes = halo_passes + 1;
-          CGColorRef halo = get_cgcolor_alpha (out->text_shadow_color_p
-                                               ? out->text_shadow_color
-                                               : NS_FACE_BACKGROUND (face),
-                                               copies / halo_passes);
-          /* A shadow is measured in device pixels, whatever the CTM.  */
-          CGSize blur = CGContextConvertSizeToDeviceSpace
-            (context, CGSizeMake (out->text_shadow, 0));
+          unsigned long halo_px = (out->text_shadow_color_p
+                                   ? out->text_shadow_color
+                                   : NS_FACE_BACKGROUND (face));
+          if (out->text_shadow <= 4.0)
+            {
+              radial_halo = true;
+              radial_r = out->text_shadow * 0.55;
+              double tap_alpha = fmin (1.0, 0.28 * out->text_shadow_strength);
+              radial_col = get_cgcolor_alpha (halo_px, tap_alpha);
+            }
+          else
+            {
+              /* At the default strength, two blurred copies: one is too
+                 faint to read against.  */
+              double copies = 2 * out->text_shadow_strength;
+              halo_passes = ceil (copies);
+              passes = halo_passes + 1;
+              CGColorRef halo = get_cgcolor_alpha (halo_px,
+                                                   copies / halo_passes);
+              /* A shadow is measured in device pixels, whatever the CTM.  */
+              CGSize blur = CGContextConvertSizeToDeviceSpace
+                (context, CGSizeMake (out->text_shadow, 0));
 
-          offset = CGContextConvertSizeToDeviceSpace
-            (context, CGSizeMake (away, 0));
-          CGContextSetShadowWithColor (context,
-                                       CGSizeMake (-offset.width,
-                                                   -offset.height),
-                                       fabs (blur.width), halo);
-          CGColorRelease (halo);
-          CGContextTranslateCTM (context, away, 0);
+              offset = CGContextConvertSizeToDeviceSpace
+                (context, CGSizeMake (away, 0));
+              CGContextSetShadowWithColor (context,
+                                           CGSizeMake (-offset.width,
+                                                       -offset.height),
+                                           fabs (blur.width), halo);
+              CGColorRelease (halo);
+              CGContextTranslateCTM (context, away, 0);
+            }
         }
 
       CGContextSetTextMatrix (context, atfm);
@@ -3161,6 +3177,31 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
           CGContextSetFont (context, macfont_info->cgfont);
           CGContextSetFontSize (context, font_size);
         }
+
+      if (radial_halo && !use_ct_draw && len > 0)
+        {
+          static const CGFloat dx[8] = {
+            1.0,  0.70710678,  0.0, -0.70710678,
+           -1.0, -0.70710678,  0.0,  0.70710678
+          };
+          static const CGFloat dy[8] = {
+            0.0,  0.70710678,  1.0,  0.70710678,
+            0.0, -0.70710678, -1.0, -0.70710678
+          };
+          CGContextSaveGState (context);
+          CGContextSetFillColorWithColor (context, radial_col);
+          for (int k = 0; k < 8; k++)
+            {
+              CGContextSetTextPosition (context,
+                                        text_position.x + dx[k] * radial_r,
+                                        text_position.y + dy[k] * radial_r);
+              CGContextShowGlyphsAtPositions (context, glyphs, positions, len);
+            }
+          CGContextRestoreGState (context);
+          CGContextSetTextPosition (context, text_position.x, text_position.y);
+        }
+      if (radial_col)
+        CGColorRelease (radial_col);
 
       while (passes-- > 0)
         {

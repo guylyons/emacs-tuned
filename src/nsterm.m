@@ -1287,13 +1287,33 @@ ns_update_end (struct frame *f)
   [[view window] flushWindow];
 #else
   /* Present now, not at the next AppKit run loop turn, which
-     ns_select_1 skips while subprocess output is pending.  */
+     ns_select_1 skips while subprocess output is pending.
+     When key-repeat events are already queued in AppKit, pace
+     presentations to ~120Hz (8ms) so we reuse the active IOSurface
+     without stalling on WindowServer IPC or copying stale surfaces
+     for intermediate frames; the final frame on key release flushes
+     immediately.  */
   if ([NSThread isMainThread])
     {
       BOOL changed = [view updatePaneDim];
-      BOOL presented = [(EmacsLayer *) [view layer] displayIfDamaged];
-      if (changed || presented)
-        [CATransaction flush];
+      EmacsLayer *layer = (EmacsLayer *) [view layer];
+      double now = CACurrentMediaTime ();
+      BOOL defer_present
+        = (!changed
+           && (now - layer->lastPresentTime) < 0.008
+           && [NSApp nextEventMatchingMask: NSEventMaskKeyDown
+                                 untilDate: nil
+                                    inMode: NSDefaultRunLoopMode
+                                   dequeue: NO] != nil);
+      if (!defer_present)
+        {
+          BOOL presented = [layer displayIfDamaged];
+          if (changed || presented)
+            {
+              layer->lastPresentTime = now;
+              [CATransaction flush];
+            }
+        }
     }
 #endif
 
@@ -5450,7 +5470,17 @@ ns_select_1 (int nfds, fd_set *readfds, fd_set *writefds,
 
 
   send_appdefined = YES;
-  if (nr > 0)
+  if ([NSApp nextEventMatchingMask: NSEventMaskAny
+                         untilDate: nil
+                            inMode: NSDefaultRunLoopMode
+                           dequeue: NO] != nil)
+    {
+      /* An AppKit event (e.g. key repeat) is already queued: drain it
+         immediately without waking the fd_handler thread via pipe IPC.  */
+      nr = 0;
+      ns_send_appdefined (-1);
+    }
+  else if (nr > 0)
     {
       pthread_mutex_lock (&select_mutex);
       select_nfds = nfds;
@@ -8771,7 +8801,8 @@ ns_drop_effect (EmacsEffect **effect)
   if (nsEvArray == nil)
     nsEvArray = [[NSMutableArray alloc] initWithCapacity: 1];
 
-  [NSCursor setHiddenUntilMouseMoves:! NILP (Vmake_pointer_invisible)];
+  if (![theEvent isARepeat])
+    [NSCursor setHiddenUntilMouseMoves:! NILP (Vmake_pointer_invisible)];
 
   if (!hlinfo->mouse_face_hidden
       && FIXNUMP (Vmouse_highlight)
@@ -13309,8 +13340,21 @@ nswindow_orderedIndex_sort (id w1, id w2, void *c)
 }
 
 
+/* Unlock any read-locked source surface held across band resolves.  */
+- (void) unlockSource
+{
+  if (lockedSource)
+    {
+      IOSurfaceUnlock (lockedSource, kIOSurfaceLockReadOnly, nil);
+      lockedSource = NULL;
+      lockedSourceData = NULL;
+    }
+}
+
+
 - (void) releaseSurfaces
 {
+  [self unlockSource];
   [self setContents:nil];
   [self releaseContext];
 
@@ -13417,10 +13461,23 @@ ns_check_damage_p (void)
   if (old && source && source != currentSurface
       && IOSurfaceGetWidth (source) == width
       && IOSurfaceGetHeight (source) == height
-      && IOSurfaceGetBytesPerRow (source) == rowBytes
-      && (IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil)
-	  == kIOReturnSuccess))
-    from = IOSurfaceGetBaseAddress (source);
+      && IOSurfaceGetBytesPerRow (source) == rowBytes)
+    {
+      if (lockedSource != source)
+        {
+          [self unlockSource];
+          if (IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil)
+              == kIOReturnSuccess)
+            {
+              lockedSource = source;
+              lockedSourceData = IOSurfaceGetBaseAddress (source);
+            }
+          else
+            old = 0;
+        }
+      if (old)
+        from = lockedSourceData;
+    }
   else
     old = 0;
 
@@ -13456,8 +13513,8 @@ ns_check_damage_p (void)
 	       w * 4);
     }
 
-  if (old)
-    IOSurfaceUnlock (source, kIOSurfaceLockReadOnly, nil);
+  if (old && !pending)
+    [self unlockSource];
 }
 
 
@@ -13600,6 +13657,7 @@ ns_check_damage_p (void)
   if (!context)
     return;
 
+  [self unlockSource];
   CGContextFlush (context);
   CGContextRelease (context);
   context = NULL;
@@ -13701,12 +13759,21 @@ ns_check_damage_p (void)
       || IOSurfaceGetBytesPerRow (source) != rowBytes)
     return;
 
-  lockStatus = IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil);
-  if (lockStatus != kIOReturnSuccess)
-    NSLog (@"Failed to lock source surface: %x",
-	   (unsigned int) lockStatus);
+  if (lockedSource != source)
+    {
+      [self unlockSource];
+      lockStatus = IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil);
+      if (lockStatus != kIOReturnSuccess)
+        {
+          NSLog (@"Failed to lock source surface: %x",
+                 (unsigned int) lockStatus);
+          return;
+        }
+      lockedSource = source;
+      lockedSourceData = IOSurfaceGetBaseAddress (source);
+    }
 
-  sourceData = IOSurfaceGetBaseAddress (source);
+  sourceData = lockedSourceData;
   destinationData = IOSurfaceGetBaseAddress (destination);
 
   /* Coalesce contiguous runs of bands into a single memcpy so large
@@ -13739,9 +13806,8 @@ ns_check_damage_p (void)
 	  break;
 	}
 
-  lockStatus = IOSurfaceUnlock (source, kIOSurfaceLockReadOnly, nil);
-  if (lockStatus != kIOReturnSuccess)
-    NSLog (@"Failed to unlock source surface: %x", (unsigned int)lockStatus);
+  if (!pending)
+    [self unlockSource];
 }
 
 /* Return a picture of RECT, in the view's coordinates, as it was last
