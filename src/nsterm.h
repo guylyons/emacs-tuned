@@ -826,9 +826,6 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
      so we don't pay an IOKit IOSurfaceLock trap per band.  */
   IOSurfaceRef lockedSource;
   char *lockedSourceData;
-@public
-  /* Timestamp of the last display present for key-repeat pacing.  */
-  double lastPresentTime;
 }
 - (id) initWithDoubleBuffered: (bool)db;
 - (void) setColorSpace: (CGColorSpaceRef)cs;

@@ -1287,33 +1287,13 @@ ns_update_end (struct frame *f)
   [[view window] flushWindow];
 #else
   /* Present now, not at the next AppKit run loop turn, which
-     ns_select_1 skips while subprocess output is pending.
-     When key-repeat events are already queued in AppKit, pace
-     presentations to ~120Hz (8ms) so we reuse the active IOSurface
-     without stalling on WindowServer IPC or copying stale surfaces
-     for intermediate frames; the final frame on key release flushes
-     immediately.  */
+     ns_select_1 skips while subprocess output is pending.  */
   if ([NSThread isMainThread])
     {
       BOOL changed = [view updatePaneDim];
-      EmacsLayer *layer = (EmacsLayer *) [view layer];
-      double now = CACurrentMediaTime ();
-      BOOL defer_present
-        = (!changed
-           && (now - layer->lastPresentTime) < 0.008
-           && [NSApp nextEventMatchingMask: NSEventMaskKeyDown
-                                 untilDate: nil
-                                    inMode: NSDefaultRunLoopMode
-                                   dequeue: NO] != nil);
-      if (!defer_present)
-        {
-          BOOL presented = [layer displayIfDamaged];
-          if (changed || presented)
-            {
-              layer->lastPresentTime = now;
-              [CATransaction flush];
-            }
-        }
+      BOOL presented = [(EmacsLayer *) [view layer] displayIfDamaged];
+      if (changed || presented)
+        [CATransaction flush];
     }
 #endif
 
@@ -5470,17 +5450,7 @@ ns_select_1 (int nfds, fd_set *readfds, fd_set *writefds,
 
 
   send_appdefined = YES;
-  if ([NSApp nextEventMatchingMask: NSEventMaskAny
-                         untilDate: nil
-                            inMode: NSDefaultRunLoopMode
-                           dequeue: NO] != nil)
-    {
-      /* An AppKit event (e.g. key repeat) is already queued: drain it
-         immediately without waking the fd_handler thread via pipe IPC.  */
-      nr = 0;
-      ns_send_appdefined (-1);
-    }
-  else if (nr > 0)
+  if (nr > 0)
     {
       pthread_mutex_lock (&select_mutex);
       select_nfds = nfds;
