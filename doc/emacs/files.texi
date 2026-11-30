@@ -765,7 +765,8 @@ non-@code{nil} (the default is @code{t}), and renaming would change
 the file's owner or group, use copying.
 
 If you change @code{backup-by-copying-when-mismatch} to @code{nil},
-Emacs checks the numeric user-id of the file's owner and the numeric
+Emacs checks the numeric user-id of the file's owner and
+(on systems where files have a group) the numeric
 group-id of the file's group.  If either is
 no greater than @code{backup-by-copying-when-privileged-mismatch}, then it
 behaves as though @code{backup-by-copying-when-mismatch} is
@@ -912,7 +913,7 @@ does not actually take place.
 @end table
 
   If Emacs or the operating system crashes, this may leave behind lock
-files which are stale, so you may occasionally get warnings about
+files that are stale, so you may occasionally get warnings about
 spurious collisions.  When you determine that the collision is
 spurious, just use @kbd{p} to tell Emacs to go ahead anyway.
 
@@ -1071,7 +1072,7 @@ To customize the time stamp in a particular file, set the
 variable @code{time-stamp-pattern} in that file's local variables
 list (@pxref{Specifying File Variables}).
 You can change what pattern @code{time-stamp} will match against to
-identify a template and where in the file to look for the pattern using
+identify a template, and where in the file to look for the pattern, using
 @code{time-stamp-pattern}; for details, see the variable's built-in
 documentation (with @kbd{C-h v}, @pxref{Name Help}).
 
@@ -1598,7 +1599,7 @@ which @file{/home/fsf} is normally accessed through a symbolic link
 named @file{/fsf}:
 
 @example
-(("\\`/home/fsf" . "/fsf"))
+(("\\`/home/fsf/" . "/fsf/"))
 @end example
 
 @node Directories

@@ -638,6 +638,7 @@ even if it is dead.  The return value is never nil.  */)
   *(BUF_GPT_ADDR (b)) = *(BUF_Z_ADDR (b)) = 0; /* Put an anchor '\0'.  */
   b->text->inhibit_shrinking = false;
   b->text->redisplay = false;
+  b->text->disable_display_forms = false;
 
   b->newline_cache = 0;
   b->width_run_cache = 0;
@@ -2618,12 +2619,12 @@ results, see Info node `(elisp)Swapping Text'.  */)
   swapfield (own_text, struct buffer_text);
   eassert (current_buffer->text == &current_buffer->own_text);
   eassert (other_buffer->text == &other_buffer->own_text);
-#ifdef REL_ALLOC
+#ifdef GMALLOC_REL_ALLOC
   r_alloc_reset_variable ((void **) &current_buffer->own_text.beg,
 			  (void **) &other_buffer->own_text.beg);
   r_alloc_reset_variable ((void **) &other_buffer->own_text.beg,
 			  (void **) &current_buffer->own_text.beg);
-#endif /* REL_ALLOC */
+#endif
 
   swapfield (pt, ptrdiff_t);
   swapfield (pt_byte, ptrdiff_t);
@@ -3027,6 +3028,16 @@ current buffer is cleared.  */)
 
   return flag;
 }
+
+DEFUN ("set-buffer--disable-display-forms", Fset_buffer__disable_display_forms,
+       Sset_buffer__disable_display_forms, 0, 0, 0,
+       doc: /* Disable evaluation of Lisp forms in current buffer's `display' properties.  */)
+  (void)
+{
+  current_buffer->text->disable_display_forms = 1;
+  return Qnil;
+}
+
 
 DEFUN ("kill-all-local-variables", Fkill_all_local_variables,
        Skill_all_local_variables, 0, 1, 0,
@@ -4636,7 +4647,7 @@ alloc_buffer_text (struct buffer *b, ptrdiff_t nbytes)
   block_input ();
 #if defined USE_MMAP_FOR_BUFFERS
   p = mmap_alloc ((void **) &b->text->beg, nbytes);
-#elif defined REL_ALLOC
+#elif defined GMALLOC_REL_ALLOC
   p = r_alloc ((void **) &b->text->beg, nbytes);
 #else
   p = xmalloc (nbytes);
@@ -4672,7 +4683,7 @@ enlarge_buffer_text (struct buffer *b, ptrdiff_t delta)
 
 #if defined USE_MMAP_FOR_BUFFERS
   p = mmap_realloc ((void **) &b->text->beg, new_nbytes);
-#elif defined REL_ALLOC
+#elif defined GMALLOC_REL_ALLOC
   p = r_re_alloc ((void **) &b->text->beg, new_nbytes);
 #else
   p = xrealloc (b->text->beg, new_nbytes);
@@ -4706,7 +4717,7 @@ free_buffer_text (struct buffer *b)
     {
 #if defined USE_MMAP_FOR_BUFFERS
       mmap_free ((void **) &b->text->beg);
-#elif defined REL_ALLOC
+#elif defined GMALLOC_REL_ALLOC
       r_alloc_free ((void **) &b->text->beg);
 #else
       xfree (b->text->beg);
@@ -6131,6 +6142,7 @@ There is no reason to change that value except for debugging purposes.  */);
   defsubr (&Serase_buffer);
   defsubr (&Sbuffer_swap_text);
   defsubr (&Sset_buffer_multibyte);
+  defsubr (&Sset_buffer__disable_display_forms);
   defsubr (&Skill_all_local_variables);
 
   defsubr (&Soverlayp);
