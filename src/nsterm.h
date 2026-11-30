@@ -518,7 +518,8 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
   /* `ns-dim-unfocused': how far unfocused panes fade (0 for off), the
      layer that fades them, and the windows' and the focused pane's
      rectangles it was last drawn for.  */
-  double paneDimAmount;
+  double paneDimAmount, paneDimLastAmount;
+  unsigned long paneDimBgPixel;
   CAShapeLayer *paneDim;
   NSRect paneDimAll, paneDimLit;
 @public
@@ -559,7 +560,7 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
 - (void) showTabDrop: (Lisp_Object)side in: (NSRect)r;
 - (void) hoverTab: (NSPoint)p;
 - (void) setPaneDim: (double)amount;
-- (void) updatePaneDim;
+- (BOOL) updatePaneDim;
 #if defined (NS_IMPL_COCOA) && MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
 - (void) updateCollectionBehavior;
 #endif
@@ -828,6 +829,7 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
 - (CGContextRef) getContext;
 - (void) damageRect: (NSRect)rect;
 - (void) moveRect: (NSRect)src to: (NSPoint)dest;
+- (BOOL) displayIfDamaged;
 - (CGImageRef) copyImageOfRect: (NSRect)rect;
 @end
 #endif

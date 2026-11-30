@@ -367,8 +367,9 @@ ns_set_background_glitch (struct frame *f, Lisp_Object new_value,
       if (NUMBERP (v))
         intensity = fmax (0, fmin (XFLOATINT (v), 200));
       v = plist_get (new_value, QCstyle);
-      if (ns_glitch_kinds (v))
-        kinds = ns_glitch_kinds (v);
+      int k = ns_glitch_kinds (v);
+      if (k)
+        kinds = k;
     }
 
   if (view)
@@ -529,13 +530,18 @@ ns_set_background_image_alpha (struct frame *f, Lisp_Object new_value,
 static void
 ns_set_alpha_background (struct frame *f, Lisp_Object arg, Lisp_Object oldval)
 {
+  bool was_translucent = f->alpha_background < 1.0;
+
   gui_set_alpha_background (f, arg, oldval);
 
   /* SVG images keep their transparency only over a translucent
-     background, so reload them.  */
-  Lisp_Object frame;
-  XSETFRAME (frame, f);
-  Fclear_image_cache (frame, Qnil);
+     background, so reload them when crossing the opacity boundary.  */
+  if ((f->alpha_background < 1.0) != was_translucent)
+    {
+      Lisp_Object frame;
+      XSETFRAME (frame, f);
+      Fclear_image_cache (frame, Qnil);
+    }
   ns_update_alpha_background (f);
 }
 

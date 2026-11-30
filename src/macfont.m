@@ -616,7 +616,9 @@ get_cgcolor_alpha (unsigned long color, double alpha)
     CGColorRef ref;
   } cache[64], *c;
 
-  c = &cache[(uint32_t) (color * 2654435761u) >> 26];
+  uint32_t h = ((uint32_t) color
+                ^ ((uint32_t) (alpha * 65535.0 + 0.5) * 2246822519u));
+  c = &cache[(h * 2654435761u) >> 26];
   if (!(c->ref && c->color == color && c->alpha == alpha
 	&& c->srgb == ns_use_srgb_colorspace))
     {
@@ -626,12 +628,16 @@ get_cgcolor_alpha (unsigned long color, double alpha)
 			     [nsColor alphaComponent] * alpha];
       CGColorSpaceRef colorSpace = [[nsColor colorSpace] CGColorSpace];
       NSInteger noc = [nsColor numberOfComponents];
-      CGFloat *components = xmalloc (sizeof (CGFloat) * (1 + noc));
+      CGFloat stack_comp[8];
+      CGFloat *components = (noc < 8
+                             ? stack_comp
+                             : xmalloc (sizeof (CGFloat) * (1 + noc)));
 
       [nsColor getComponents: components];
       CGColorRelease (c->ref);
       c->ref = CGColorCreate (colorSpace, components);
-      xfree (components);
+      if (components != stack_comp)
+        xfree (components);
       c->color = color;
       c->alpha = alpha;
       c->srgb = ns_use_srgb_colorspace;
@@ -3026,20 +3032,26 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
             CG_SET_FILL_COLOR_WITH_FACE_FOREGROUND (context, face);
           else
             CG_SET_FILL_COLOR_WITH_FRAME_CURSOR (context, f);
+          CGContextFillRects (context, &background_rect, 1);
         }
       else
         {
           /* Translucent with `alpha-background'; copy rather than
              blend, or it would stack on the cleared background.  */
-          CGColorRef refcol
-            = get_cgcolor_alpha (NS_FACE_BACKGROUND (face),
-                                 NS_BACKGROUND_ALPHA (f, NS_FACE_BACKGROUND (face)));
+          unsigned long bg = NS_FACE_BACKGROUND (face);
+          double bg_alpha = NS_BACKGROUND_ALPHA (f, bg);
+          CGColorRef refcol = get_cgcolor_alpha (bg, bg_alpha);
           CGContextSetFillColorWithColor (context, refcol);
           CGColorRelease (refcol);
-          CGContextSetBlendMode (context, kCGBlendModeCopy);
+          if (bg_alpha < 1.0 || ((bg >> 24) & 0xff) < 0xff)
+            {
+              CGContextSetBlendMode (context, kCGBlendModeCopy);
+              CGContextFillRects (context, &background_rect, 1);
+              CGContextSetBlendMode (context, kCGBlendModeNormal);
+            }
+          else
+            CGContextFillRects (context, &background_rect, 1);
         }
-      CGContextFillRects (context, &background_rect, 1);
-      CGContextSetBlendMode (context, kCGBlendModeNormal);
     }
 
   if (macfont_info->cgfont)
@@ -3090,12 +3102,6 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
         }
       if (no_antialias_p)
         CGContextSetShouldAntialias (context, false);
-      else
-        {
-          CGContextSetShouldAntialias (context, true);
-          CGContextSetShouldSubpixelPositionFonts (context, true);
-          CGContextSetShouldSubpixelQuantizeFonts (context, true);
-        }
 
       if (!NILP (ns_use_thin_smoothing))
         {
@@ -3141,36 +3147,38 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
 
       CGContextSetTextMatrix (context, atfm);
       CGContextSetTextPosition (context, text_position.x, text_position.y);
-
-      while (passes-- > 0)
-      {
-        if (halo_passes && passes == 0)
-          {
-            /* The text itself, in place and without a shadow.  */
-            CGContextTranslateCTM (context, -away, 0);
-            CGContextSetShadowWithColor (context, CGSizeZero, 0, NULL);
-          }
+      bool use_ct_draw = false;
 #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
       if (macfont_info->color_bitmap_p
 #if MAC_OS_X_VERSION_MIN_REQUIRED < 1070
           && CTFontDrawGlyphs != NULL
 #endif
           )
-        {
-          if (len > 0)
-            {
-              CTFontDrawGlyphs (macfont_info->macfont, glyphs, positions, len,
-                                context);
-            }
-        }
-      else
-#endif	/* MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 */
+        use_ct_draw = true;
+#endif
+      if (!use_ct_draw)
         {
           CGContextSetFont (context, macfont_info->cgfont);
           CGContextSetFontSize (context, font_size);
-          CGContextShowGlyphsAtPositions (context, glyphs, positions, len);
         }
-      }
+
+      while (passes-- > 0)
+        {
+          if (halo_passes && passes == 0)
+            {
+              /* The text itself, in place and without a shadow.  */
+              CGContextTranslateCTM (context, -away, 0);
+              CGContextSetShadowWithColor (context, CGSizeZero, 0, NULL);
+            }
+          if (use_ct_draw)
+            {
+              if (len > 0)
+                CTFontDrawGlyphs (macfont_info->macfont, glyphs, positions,
+                                  len, context);
+            }
+          else
+            CGContextShowGlyphsAtPositions (context, glyphs, positions, len);
+        }
     }
 
 

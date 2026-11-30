@@ -186,14 +186,44 @@ nstrace_fullscreen_type_name (int fs_type)
   return [self colorUsingColorSpace: [NSColorSpace genericRGBColorSpace]];
 }
 
+/* Cache recently used NSColors keyed on (pixel, alpha, srgb) to avoid
+   allocating thousands of autoreleased NSColor objects per redisplay.
+   Evicted entries are autoreleased so callers holding a returned pointer
+   for the current autorelease pool remain valid.  */
+static NSColor *
+ns_cached_color (unsigned long c, double alpha)
+{
+  static struct
+  {
+    uint32_t pixel;
+    double alpha;
+    bool srgb;
+    NSColor *col;
+  } cache[64], *e;
+
+  uint32_t pixel = (uint32_t) c;
+  uint32_t h = pixel ^ ((uint32_t) (alpha * 65535.0 + 0.5) * 2246822519u);
+  e = &cache[(h * 2654435761u) >> 26];
+  if (!(e->col && e->pixel == pixel && e->alpha == alpha
+        && e->srgb == ns_use_srgb_colorspace))
+    {
+      EmacsCGFloat a = ((double) ((pixel >> 24) & 0xff) / 255.0) * alpha;
+      EmacsCGFloat r = (double) ((pixel >> 16) & 0xff) / 255.0;
+      EmacsCGFloat g = (double) ((pixel >> 8) & 0xff) / 255.0;
+      EmacsCGFloat b = (double) (pixel & 0xff) / 255.0;
+
+      [e->col autorelease];
+      e->col = [[NSColor colorForEmacsRed: r green: g blue: b alpha: a] retain];
+      e->pixel = pixel;
+      e->alpha = alpha;
+      e->srgb = ns_use_srgb_colorspace;
+    }
+  return e->col;
+}
+
 + (NSColor *)colorWithUnsignedLong:(unsigned long)c
 {
-  EmacsCGFloat a = (double)((c >> 24) & 0xff) / 255.0;
-  EmacsCGFloat r = (double)((c >> 16) & 0xff) / 255.0;
-  EmacsCGFloat g = (double)((c >> 8) & 0xff) / 255.0;
-  EmacsCGFloat b = (double)(c & 0xff) / 255.0;
-
-  return [NSColor colorForEmacsRed:r green:g blue:b alpha:a];
+  return ns_cached_color (c, 1.0);
 }
 
 - (unsigned long)unsignedLong
@@ -1260,9 +1290,10 @@ ns_update_end (struct frame *f)
      ns_select_1 skips while subprocess output is pending.  */
   if ([NSThread isMainThread])
     {
-      [view updatePaneDim];
-      [[view layer] display];
-      [CATransaction flush];
+      BOOL changed = [view updatePaneDim];
+      BOOL presented = [(EmacsLayer *) [view layer] displayIfDamaged];
+      if (changed || presented)
+        [CATransaction flush];
     }
 #endif
 
@@ -2846,12 +2877,7 @@ ns_redraw_scroll_bars (struct frame *f)
 NSColor *
 ns_background_color (struct frame *f, unsigned long pixel)
 {
-  NSColor *col = [NSColor colorWithUnsignedLong: pixel];
-
-  double alpha = NS_BACKGROUND_ALPHA (f, pixel);
-  if (alpha < 1.0)
-    col = [col colorWithAlphaComponent:[col alphaComponent] * alpha];
-  return col;
+  return ns_cached_color (pixel, NS_BACKGROUND_ALPHA (f, pixel));
 }
 
 
@@ -4981,14 +5007,17 @@ ns_draw_glyph_string (struct glyph_string *s)
 	else
 	  ns_draw_glyph_string_foreground (s);
 
-	{
-	  NSColor *col = (NS_FACE_FOREGROUND (s->face) != 0
-			  ? [NSColor colorWithUnsignedLong:NS_FACE_FOREGROUND (s->face)]
-			  : FRAME_FOREGROUND_COLOR (s->f));
+	if (!s->for_overlaps
+	    && (s->face->underline || s->face->overline_p
+		|| s->face->strike_through_p))
+	  {
+	    NSColor *col = (NS_FACE_FOREGROUND (s->face) != 0
+			    ? [NSColor colorWithUnsignedLong:NS_FACE_FOREGROUND (s->face)]
+			    : FRAME_FOREGROUND_COLOR (s->f));
 
-	  /* Draw underline, overline, strike-through. */
-	  ns_draw_text_decoration (s, s->face, col, s->width, s->x);
-	}
+	    /* Draw underline, overline, strike-through. */
+	    ns_draw_text_decoration (s, s->face, col, s->width, s->x);
+	  }
       }
 
       break;
@@ -5032,13 +5061,18 @@ ns_draw_glyph_string (struct glyph_string *s)
 
   if (s->prev)
     {
-      ns_focus (s->f, &sr, 1);
+      bool focused = false;
       struct glyph_string *prev;
 
       for (prev = s->prev; prev; prev = prev->prev)
 	if (prev->hl != s->hl
 	    && prev->x + prev->width + prev->right_overhang > s->x)
 	  {
+	    if (!focused)
+	      {
+		ns_focus (s->f, &sr, 1);
+		focused = true;
+	      }
 	    /* As prev was drawn while clipped to its own area, we
 	       must draw the right_overhang part using s->hl now.  */
 	    enum draw_glyphs_face save = prev->hl;
@@ -5068,18 +5102,24 @@ ns_draw_glyph_string (struct glyph_string *s)
 	    [[NSGraphicsContext currentContext] restoreGraphicsState];
 	    prev->hl = save;
 	  }
-      ns_unfocus (s->f);
+      if (focused)
+	ns_unfocus (s->f);
     }
 
   if (s->next)
     {
-      ns_focus (s->f, &sr, 1);
+      bool focused = false;
       struct glyph_string *next;
 
       for (next = s->next; next; next = next->next)
 	if (next->hl != s->hl
 	    && next->x - next->left_overhang < s->x + s->width)
 	  {
+	    if (!focused)
+	      {
+		ns_focus (s->f, &sr, 1);
+		focused = true;
+	      }
 	    /* As next will be drawn while clipped to its own area,
 	       we must draw the left_overhang part using s->hl now.  */
 	    enum draw_glyphs_face save = next->hl;
@@ -5109,7 +5149,8 @@ ns_draw_glyph_string (struct glyph_string *s)
 	    next->hl = save;
 	    next->clip_head = s->next;
 	  }
-      ns_unfocus (s->f);
+      if (focused)
+	ns_unfocus (s->f);
     }
   s->num_clips = 0;
 }
@@ -7696,7 +7737,7 @@ glitch_random (void)
   id<MTLCommandQueue> queue;
   id<MTLRenderPipelineState> pipeline;
   id<MTLTexture> texture;
-  atomic_bool stopped, paused;
+  atomic_bool stopped, paused, reduceMotion;
   double interval, intensity;
   int kinds;
   EffectUniforms look;
@@ -7746,6 +7787,9 @@ glitch_random (void)
   [layer setOpaque: NO];
   [layer setHidden: YES];
   [layer setAutoresizingMask: kCALayerWidthSizable | kCALayerHeightSizable];
+  atomic_store (&reduceMotion,
+                [[NSWorkspace sharedWorkspace]
+                  accessibilityDisplayShouldReduceMotion]);
   if (!img && !u.noise)
     [layer setCompositingFilter: @"multiplyBlendMode"];
   [NSThread detachNewThreadSelector: @selector (run)
@@ -7758,6 +7802,9 @@ glitch_random (void)
 - (void)setPaused: (BOOL)flag
 {
   atomic_store (&paused, flag);
+  atomic_store (&reduceMotion,
+                [[NSWorkspace sharedWorkspace]
+                  accessibilityDisplayShouldReduceMotion]);
 }
 
 - (NSImage *)image
@@ -7789,20 +7836,51 @@ glitch_random (void)
   [super dealloc];
 }
 
+/* Compile the shared Metal shader library once per device.  */
+static id<MTLLibrary>
+ns_effect_library (id<MTLDevice> device)
+{
+  static id<MTLDevice> cached_device;
+  static id<MTLLibrary> cached_lib;
+  static NSLock *lock;
+  static dispatch_once_t once;
+
+  dispatch_once (&once, ^{ lock = [[NSLock alloc] init]; });
+  [lock lock];
+  id<MTLLibrary> lib = (cached_device == device ? [cached_lib retain] : nil);
+  [lock unlock];
+  if (lib)
+    return lib;
+
+  NSError *err = nil;
+  lib = [device newLibraryWithSource:
+                  [NSString stringWithUTF8String: effect_shader]
+                             options: nil
+                               error: &err];
+  if (!lib)
+    {
+      NSLog (@"Emacs background effect: %@", err);
+      return nil;
+    }
+  [lock lock];
+  if (cached_device != device)
+    {
+      [cached_lib release];
+      cached_device = device;
+      cached_lib = [lib retain];
+    }
+  [lock unlock];
+  return lib;
+}
+
 /* Compile the shader and upload the image, with mipmaps for the blur.  */
 - (BOOL)setUp
 {
   id<MTLDevice> device = [layer device];
   NSError *err = nil;
-  id<MTLLibrary> lib = [device newLibraryWithSource:
-                                 [NSString stringWithUTF8String: effect_shader]
-                                            options: nil
-                                              error: &err];
+  id<MTLLibrary> lib = ns_effect_library (device);
   if (!lib)
-    {
-      NSLog (@"Emacs background effect: %@", err);
-      return NO;
-    }
+    return NO;
 
   MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
   id<MTLFunction> vf = [lib newFunctionWithName: @"vmain"];
@@ -7872,16 +7950,14 @@ glitch_random (void)
   BOOL steady = !image || look.crt;
   /* NewPixie's scanline rolls and its noise crawls.  */
   BOOL moving = (!image && look.noise) || (look.crt && look.kind == 2);
-  double tick = steady ? 1.0 / 30 : 0.1;
+  double tick = moving ? 1.0 / 30 : 0.1;
   /* Long quiet spells keep a glitch rare enough to land.  */
   double rest = interval * (0.45 + glitch_random () * 1.1);
 
   while (!atomic_load (&stopped))
     @autoreleasepool
       {
-        BOOL still = (atomic_load (&paused)
-                      || [[NSWorkspace sharedWorkspace]
-                           accessibilityDisplayShouldReduceMotion]);
+        BOOL still = atomic_load (&paused) || atomic_load (&reduceMotion);
         BOOL fit = atomic_exchange (&layer->resized, false) || !visible;
 
         if (steady && (fit || (moving && !still)))
@@ -7918,6 +7994,9 @@ glitch_random (void)
 {
   CGSize s = [layer bounds].size;
 
+  atomic_store (&reduceMotion,
+                [[NSWorkspace sharedWorkspace]
+                  accessibilityDisplayShouldReduceMotion]);
   drawableScale = [layer contentsScale];
   drawableSize = CGSizeMake (s.width * drawableScale, s.height * drawableScale);
   [CATransaction begin];
@@ -9887,20 +9966,25 @@ ns_glitch_layer (CALayer *layer, NSArray *opacity, CGFloat reach,
    alike.  It is one layer over the windows with a hole where the
    focused pane is, so moving focus slides the hole to the new pane.
    Called after every redisplay; it does nothing unless that moved.  */
-- (void)updatePaneDim
+- (BOOL)updatePaneDim
 {
   struct frame *f = emacsframe;
-  NSView *frameView = [[[self window] contentView] superview];
-  CALayer *frameLayer = [frameView layer];
+  NSView *frameView;
+  CALayer *frameLayer;
   NSRect all = NSZeroRect, lit = NSZeroRect;
   struct window *root;
   Lisp_Object sel;
   CGMutablePathRef path;
   CGColorRef fill;
+  unsigned long bgPixel;
   BOOL slide;
 
-  if (!f || !frameLayer)
-    return;
+  if (!f || (paneDimAmount <= 0 && !paneDim))
+    return NO;
+  frameView = [[[self window] contentView] superview];
+  frameLayer = [frameView layer];
+  if (!frameLayer)
+    return NO;
   root = XWINDOW (FRAME_ROOT_WINDOW (f));
   sel = FRAME_SELECTED_WINDOW (f);
   /* Typing in the minibuffer leaves its pane in focus.  */
@@ -9927,24 +10011,26 @@ ns_glitch_layer (CALayer *layer, NSArray *opacity, CGFloat reach,
 		       toView: frameView];
     }
 
-  fill = [[[NSColor colorWithUnsignedLong: FRAME_BACKGROUND_PIXEL (f)]
-	    colorWithAlphaComponent: paneDimAmount] CGColor];
+  bgPixel = FRAME_BACKGROUND_PIXEL (f);
   if (NSEqualRects (all, paneDimAll) && NSEqualRects (lit, paneDimLit)
-      && (NSIsEmptyRect (all) || CGColorEqualToColor ([paneDim fillColor],
-						       fill)))
-    return;
+      && (NSIsEmptyRect (all)
+	  || (paneDimBgPixel == bgPixel
+	      && paneDimLastAmount == paneDimAmount)))
+    return NO;
 
   if (NSIsEmptyRect (all))
     {
       paneDimAll = paneDimLit = NSZeroRect;
+      paneDimLastAmount = 0;
       [CATransaction begin];
       [CATransaction setDisableActions: ns_reduce_motion ()];
       [CATransaction setAnimationDuration: 0.15];
       [paneDim setOpacity: 0];
       [CATransaction commit];
-      return;
+      return YES;
     }
 
+  fill = [ns_cached_color (bgPixel, paneDimAmount) CGColor];
   if (!paneDim)
     {
       paneDim = [[CAShapeLayer alloc] init];
@@ -9994,6 +10080,9 @@ ns_glitch_layer (CALayer *layer, NSArray *opacity, CGFloat reach,
     }
   paneDimAll = all;
   paneDimLit = lit;
+  paneDimBgPixel = bgPixel;
+  paneDimLastAmount = paneDimAmount;
+  return YES;
 }
 
 
@@ -13326,6 +13415,9 @@ ns_check_damage_p (void)
   char *to = IOSurfaceGetBaseAddress (currentSurface);
   char *from = to;
   if (old && source && source != currentSurface
+      && IOSurfaceGetWidth (source) == width
+      && IOSurfaceGetHeight (source) == height
+      && IOSurfaceGetBytesPerRow (source) == rowBytes
       && (IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil)
 	  == kIOReturnSuccess))
     from = IOSurfaceGetBaseAddress (source);
@@ -13482,6 +13574,7 @@ ns_check_damage_p (void)
           IOSurfaceUnlock (currentSurface, 0, nil);
           CFRelease (currentSurface);
           currentSurface = nil;
+          pending = 0;
           return nil;
         }
 
@@ -13517,7 +13610,7 @@ ns_check_damage_p (void)
 }
 
 
-- (void) display
+- (BOOL) displayIfDamaged
 {
   NSTRACE_WHEN (NSTRACE_GROUP_FOCUS, "[EmacsLayer display]");
 
@@ -13543,7 +13636,7 @@ ns_check_damage_p (void)
           else
             [cache insertObject:(id)currentSurface atIndex:0];
           currentSurface = NULL;
-          return;
+          return NO;
         }
 
       [self resolveBands: ~0ULL];
@@ -13575,7 +13668,15 @@ ns_check_damage_p (void)
       /* Put currentSurface back on the end of the cache.  */
       [cache addObject:(id)currentSurface];
       currentSurface = NULL;
+      return YES;
     }
+  return NO;
+}
+
+
+- (void) display
+{
+  [self displayIfDamaged];
 }
 
 
@@ -13594,7 +13695,10 @@ ns_check_damage_p (void)
 
   NSTRACE_WHEN (NSTRACE_GROUP_FOCUS, "[EmacsLayer copyContentsTo:bands:]");
 
-  if (!source || source == destination)
+  if (!source || source == destination
+      || IOSurfaceGetWidth (source) != IOSurfaceGetWidth (destination)
+      || IOSurfaceGetHeight (source) != height
+      || IOSurfaceGetBytesPerRow (source) != rowBytes)
     return;
 
   lockStatus = IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil);
@@ -13605,14 +13709,23 @@ ns_check_damage_p (void)
   sourceData = IOSurfaceGetBaseAddress (source);
   destinationData = IOSurfaceGetBaseAddress (destination);
 
-  /* Since every IOSurface should have the exact same settings, a
-     memcpy seems like the fastest way to copy the data from one to
-     the other.  */
-  for (int band = 0; band * rows < height; band++)
-    if (bands & (1ULL << band))
-      memcpy (destinationData + band * rows * rowBytes,
-	      sourceData + band * rows * rowBytes,
-	      min (rows, height - band * rows) * rowBytes);
+  /* Coalesce contiguous runs of bands into a single memcpy so large
+     copies hit peak memory bandwidth without per-band call overhead.  */
+  uint64_t rem = bands;
+  while (rem)
+    {
+      int start = __builtin_ctzll (rem);
+      int start_row = start * rows;
+      if (start_row >= height)
+	break;
+      uint64_t shifted = rem >> start;
+      int run = (~shifted) ? __builtin_ctzll (~shifted) : (64 - start);
+      int end_row = min ((start + run) * rows, height);
+      memcpy (destinationData + start_row * rowBytes,
+	      sourceData + start_row * rowBytes,
+	      (size_t) (end_row - start_row) * rowBytes);
+      rem &= (start + run < 64) ? ~(((1ULL << run) - 1) << start) : 0;
+    }
 
   /* With EMACS_NS_CHECK_DAMAGE set, report drawing that went
      unrecorded: the two surfaces should now be the same.  */
@@ -13648,12 +13761,17 @@ ns_check_damage_p (void)
     return NULL;
 
   rect = NSIntersectionRect (NSIntegralRect (rect), [self bounds]);
+  if (NSIsEmptyRect (rect))
+    return NULL;
+  size_t surfW = IOSurfaceGetWidth (source);
+  size_t surfH = IOSurfaceGetHeight (source);
   x = NSMinX (rect) * scale;
   y = NSMinY (rect) * scale;
-  width = MIN (NSWidth (rect) * scale, IOSurfaceGetWidth (source) - x);
-  height = MIN (NSHeight (rect) * scale, IOSurfaceGetHeight (source) - y);
-  if (NSIsEmptyRect (rect) || x >= IOSurfaceGetWidth (source)
-      || y >= IOSurfaceGetHeight (source)
+  if (x >= surfW || y >= surfH)
+    return NULL;
+  width = MIN ((size_t) (NSWidth (rect) * scale), surfW - x);
+  height = MIN ((size_t) (NSHeight (rect) * scale), surfH - y);
+  if (width == 0 || height == 0
       || IOSurfaceLock (source, kIOSurfaceLockReadOnly, nil) != kIOReturnSuccess)
     return NULL;
 
