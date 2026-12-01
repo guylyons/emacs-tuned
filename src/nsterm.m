@@ -7686,6 +7686,180 @@ static const char effect_shader[] =
   "    }\n"
   "  return float4 (float3 (max (n, 0.0) + spark) * u.noise,\n"
   "                 min ((max (-n, 0.0) + hum) * u.noise, 1.0));\n"
+  "}\n"
+  /* Movie-level GPU frame scramble (`ns-scramble'): keeps every color, image,
+     divider and mode line of the live frame while scrambling text into
+     unreadable analog CRT/VHS/cyberpunk interference.
+     u.kind: 0 alien (MU-TH-UR), 1 hackers, 2 vhs, 3 privacy.
+     u.noise: intensity (1.0 = designed look).  */
+  "static float3 scramble_tap (float2 uv, float lod, float ca,\n"
+  "                            constant U &u, texture2d<float> tex)\n"
+  "{\n"
+  "  float2 tuv = (uv - 0.5) * u.scale + 0.5;\n"
+  "  float r = tex.sample (s, tuv + float2 (ca, 0.0), level (lod)).r;\n"
+  "  float g = tex.sample (s, tuv, level (lod)).g;\n"
+  "  float b = tex.sample (s, tuv - float2 (ca, 0.0), level (lod)).b;\n"
+  "  return float3 (r, g, b);\n"
+  "}\n"
+  "fragment float4 fscramble (V in [[stage_in]], constant U &u [[buffer (0)]],\n"
+  "                           texture2d<float> tex [[texture (0)]])\n"
+  "{\n"
+  "  float amt = clamp (u.noise, 0.0, 2.0);\n"
+  "  float t = u.time;\n"
+  "  float fr = floor (t * 24.0);\n"
+  "  float2 uv = in.uv;\n"
+  "  float2 px = uv * u.size;\n"
+  "  bool is_alien = u.kind < 0.5;\n"
+  "  bool is_hackers = u.kind >= 0.5 && u.kind < 1.5;\n"
+  "  bool is_vhs = u.kind >= 1.5 && u.kind < 2.5;\n"
+  "  bool is_privacy = u.kind >= 2.5;\n"
+  /* Subtle CRT tube curvature.  */
+  "  float curv = is_privacy ? 0.04 : (is_vhs ? 0.07 : 0.11);\n"
+  "  float2 d = uv - 0.5;\n"
+  "  uv = 0.5 + d * (1.0 + curv * dot (d, d)) / (1.0 + curv * 0.25);\n"
+  "  if (any (uv != saturate (uv)))\n"
+  "    return float4 (0.0, 0.0, 0.0, 1.0);\n"
+  /* Periodic cinema surges (~every 11s): CRT flyback burn-out, degauss, v-hold.  */
+  "  float cycle = is_privacy ? 999.0 : (is_hackers ? 8.5 : 11.5);\n"
+  "  float phase = fmod (t, cycle);\n"
+  "  float surge_id = floor (t / cycle);\n"
+  "  float surge_kind = fmod (surge_id, 3.0);\n"
+  "  float degauss_ca = 0.0;\n"
+  "  float burnout_beam = 0.0;\n"
+  "  if (!is_privacy && phase < 1.75)\n"
+  "    {\n"
+  "      if (surge_kind < 0.5)\n"
+  "        {\n"
+  /* CRT flyback burn-out -> horizontal electron beam -> phosphor dot -> snap open.  */
+  "          float p = phase / 1.75;\n"
+  "          if (p < 0.35)\n"
+  "            {\n"
+  "              float k = smoothstep (0.0, 0.35, p);\n"
+  "              float sy = mix (1.0, 48.0, k * k);\n"
+  "              uv.y = (uv.y - 0.5) * sy + 0.5;\n"
+  "              if (uv.y < 0.0 || uv.y > 1.0)\n"
+  "                return float4 (0.0, 0.0, 0.0, 1.0);\n"
+  "              burnout_beam = k * 0.85;\n"
+  "            }\n"
+  "          else if (p < 0.62)\n"
+  "            {\n"
+  "              float k = (p - 0.35) / 0.27;\n"
+  "              float half_w = mix (0.48, 0.008, smoothstep (0.0, 0.75, k));\n"
+  "              float dy = abs (in.uv.y - 0.5) * u.size.y;\n"
+  "              float dx = abs (in.uv.x - 0.5);\n"
+  "              float glow = exp (-dy * 0.55) * smoothstep (half_w + 0.015, half_w * 0.5, dx);\n"
+  "              float fade = 1.0 - smoothstep (0.72, 1.0, k);\n"
+  "              float3 dotc = mix (float3 (0.35, 0.92, 1.0), float3 (1.0), glow) * glow * fade * 1.4;\n"
+  "              return float4 (clamp (dotc, 0.0, 1.0), 1.0);\n"
+  "            }\n"
+  "          else if (p < 0.74)\n"
+  "            return float4 (0.0, 0.0, 0.0, 1.0);\n"
+  "          else\n"
+  "            {\n"
+  "              float k = (p - 0.74) / 0.26;\n"
+  "              float sy = mix (32.0, 1.0, smoothstep (0.0, 1.0, k));\n"
+  "              uv.y = (uv.y - 0.5) * sy + 0.5;\n"
+  "              if (uv.y < 0.0 || uv.y > 1.0)\n"
+  "                return float4 (0.0, 0.0, 0.0, 1.0);\n"
+  "              burnout_beam = (1.0 - k) * 0.75;\n"
+  "              degauss_ca = (1.0 - k) * 0.012;\n"
+  "            }\n"
+  "        }\n"
+  "      else if (surge_kind < 1.5)\n"
+  "        {\n"
+  /* Magnetic degauss ripple.  */
+  "          float k = phase / 1.75;\n"
+  "          float env = sin (k * 3.14159) * (1.0 - k * 0.5);\n"
+  "          float rad = length (uv - 0.5);\n"
+  "          float wave = sin (rad * 28.0 - phase * 18.0) * env;\n"
+  "          uv += (uv - 0.5) * wave * 0.045 * amt;\n"
+  "          degauss_ca = abs (wave) * 0.014 * amt;\n"
+  "        }\n"
+  "      else\n"
+  "        {\n"
+  /* V-hold vertical slip.  */
+  "          float k = phase / 1.75;\n"
+  "          uv.y = fract (uv.y + smoothstep (0.0, 1.0, k));\n"
+  "          degauss_ca = 0.008 * amt;\n"
+  "        }\n"
+  "    }\n"
+  /* Rolling VHS / CRT tracking band.  */
+  "  float track_y = fract (t * (is_vhs ? 0.14 : 0.085));\n"
+  "  float track_dist = abs (uv.y - track_y);\n"
+  "  float track_band = smoothstep (0.075, 0.0, track_dist);\n"
+  /* Line-by-line analog Nagravision / CRT phase scramble (unreadable text!).  */
+  "  float slice = floor (px.y / (is_privacy ? 4.0 : 3.0));\n"
+  "  float slow_wave = sin (uv.y * 42.0 + t * 2.1) * 0.0035\n"
+  "                    + sin (uv.y * 130.0 - t * 5.7) * 0.0022;\n"
+  "  float jitter = (hash (slice, floor (t * (is_privacy ? 6.0 : 15.0)), 7) - 0.5)\n"
+  "                 * (is_privacy ? 0.009 : is_hackers ? 0.018 : 0.014);\n"
+  "  uv.x += (slow_wave + jitter) * amt;\n"
+  "  uv.x += (hash (slice, fr, 11) - 0.5) * 0.045 * track_band * amt;\n"
+  /* Thin horizontal sync tear slices.  */
+  "  float tear_prob = is_privacy ? 0.004 : is_hackers ? 0.045 : 0.022;\n"
+  "  float tear_hit = 0.0;\n"
+  "  if (hash (floor (px.y / 6.0), floor (t * 14.0), 19) < tear_prob * amt)\n"
+  "    {\n"
+  "      float dx = (hash (floor (px.y / 6.0), floor (t * 14.0), 23) - 0.5) * 0.14 * amt;\n"
+  "      uv.x += dx;\n"
+  "      tear_hit = 1.0;\n"
+  "    }\n"
+  /* Hackers mode: digital macroblock displacement.  */
+  "  float blk_hit = 0.0;\n"
+  "  if (is_hackers)\n"
+  "    {\n"
+  "      float2 blk = floor (px / float2 (44.0, 18.0));\n"
+  "      if (hash (blk.x, blk.y, floor (t * 10.0)) < 0.06 * amt)\n"
+  "        {\n"
+  "          uv.x += (hash (blk.x, blk.y, floor (t * 10.0) + 3.0) - 0.5) * 0.08;\n"
+  "          blk_hit = 1.0;\n"
+  "        }\n"
+  "    }\n"
+  /* VHS mode: bottom head-switching distortion & gentle vertical flutter.  */
+  "  if (is_vhs)\n"
+  "    {\n"
+  "      uv.y += sin (t * 37.0) * 0.0012 * amt;\n"
+  "      if (uv.y > 0.945)\n"
+  "        uv.x += (hash (floor (px.y), fr, 41) - 0.5) * 0.12 * amt;\n"
+  "    }\n"
+  /* Mipmap softness + 3-tap horizontal phosphor smear (kills letter edges,
+     keeps exact colors, dividers, images, and mode line!).  */
+  "  float base_lod = u.lod + (is_privacy ? 2.1 : is_vhs ? 1.85 : 1.75) * min (amt, 1.4);\n"
+  "  float ca = ((is_privacy ? 0.0022 : is_hackers ? 0.0055 : 0.0038)\n"
+  "              + 0.009 * track_band + 0.011 * tear_hit + 0.008 * blk_hit) * amt + degauss_ca;\n"
+  "  float smear = (is_privacy ? 0.0045 : 0.0065) * amt;\n"
+  "  float3 c0 = scramble_tap (uv, base_lod, ca, u, tex);\n"
+  "  float3 c1 = scramble_tap (uv + float2 (smear, 0.0), base_lod + 0.5, ca, u, tex);\n"
+  "  float3 c2 = scramble_tap (uv - float2 (smear, 0.0), base_lod + 0.5, ca, u, tex);\n"
+  "  float3 col = c0 * 0.48 + (c1 + c2) * 0.26;\n"
+  /* VHS NTSC chroma lag.  */
+  "  if (is_vhs)\n"
+  "    {\n"
+  "      float3 lag = scramble_tap (uv - float2 (0.009 * amt, 0.0), base_lod + 1.0, ca, u, tex);\n"
+  "      col = float3 (mix (col.r, lag.r, 0.45), col.g, mix (col.b, lag.b, 0.45));\n"
+  "    }\n"
+  /* Soft phosphor bloom from higher mip.  */
+  "  float3 bloom = tex.sample (s, (uv - 0.5) * u.scale + 0.5, level (u.lod + 3.8)).rgb;\n"
+  "  col += bloom * (is_alien ? 0.22 : is_hackers ? 0.26 : 0.14) * amt;\n"
+  /* Fine CRT scanlines + film grain + tracking snow + tape dropouts.  */
+  "  float scan = 0.88 + 0.12 * sin (px.y * 3.14159 * 0.65);\n"
+  "  col *= scan;\n"
+  "  float grain = (hash (floor (px.x * 0.5), floor (px.y * 0.5), fr) - 0.5)\n"
+  "                * ((is_privacy ? 0.05 : 0.11) + 0.24 * track_band) * amt;\n"
+  "  col += grain;\n"
+  /* Occasional bright horizontal spark / tape dropout streak.  */
+  "  if (!is_privacy && hash (floor (px.y), fr, 53) < (is_vhs ? 0.004 : 0.0018) * amt)\n"
+  "    {\n"
+  "      float sx = hash (floor (px.y), fr, 57);\n"
+  "      if (uv.x > sx && uv.x < sx + 0.18)\n"
+  "        col += float3 (0.55, 0.75, 0.85) * (1.0 - (uv.x - sx) / 0.18);\n"
+  "    }\n"
+  "  if (burnout_beam > 0.0)\n"
+  "    col = mix (col, float3 (0.85, 0.97, 1.0), burnout_beam);\n"
+  /* Subtle cinema CRT vignette.  */
+  "  float vig = 1.0 - dot (d * 1.15, d * 1.15) * (is_privacy ? 0.22 : 0.38);\n"
+  "  col *= clamp (vig, 0.45, 1.0);\n"
+  "  return float4 (clamp (col, 0.0, 1.0), 1.0);\n"
   "}\n";
 
 /* The shader's U.  */
@@ -7884,7 +8058,8 @@ ns_effect_library (id<MTLDevice> device)
 
   MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
   id<MTLFunction> vf = [lib newFunctionWithName: @"vmain"];
-  id<MTLFunction> ff = [lib newFunctionWithName: (image ? @"fmain"
+  id<MTLFunction> ff = [lib newFunctionWithName: (look.pad > 0 ? @"fscramble"
+                                                  : image ? @"fmain"
                                                   : look.noise ? @"fstatic"
                                                   : @"fglass")];
   [desc setVertexFunction: vf];
@@ -7945,12 +8120,12 @@ ns_effect_library (id<MTLDevice> device)
         return;
     }
 
-  /* A CRT and interference stay up, where a glitch shows only during
-     its bursts, and only interference moves in between.  */
-  BOOL steady = !image || look.crt;
-  /* NewPixie's scanline rolls and its noise crawls.  */
-  BOOL moving = (!image && look.noise) || (look.crt && look.kind == 2);
-  double tick = moving ? 1.0 / 30 : 0.1;
+  /* A CRT, scramble and interference stay up, where a glitch shows only
+     during its bursts.  */
+  BOOL steady = !image || look.crt || look.pad > 0;
+  /* Scramble, interference and NewPixie animate continuously.  */
+  BOOL moving = look.pad > 0 || (!image && look.noise) || (look.crt && look.kind == 2);
+  double tick = look.pad > 0 ? 1.0 / 60 : moving ? 1.0 / 30 : 0.1;
   /* Long quiet spells keep a glitch rare enough to land.  */
   double rest = interval * (0.45 + glitch_random () * 1.1);
 
@@ -8459,6 +8634,7 @@ ns_drop_effect (EmacsEffect **effect)
                                               intensity: 1 kinds: 0 look: look];
     }
   [self placeEffect: staticEffect in: snow z: noiseTarget == 2 ? 1 : -1];
+  [self placeEffect: scrambleEffect in: frameLayer z: 3];
 }
 
 
@@ -8521,6 +8697,77 @@ ns_drop_effect (EmacsEffect **effect)
 }
 
 
+/* Capture the live window's layer tree (wallpaper, text, images, mode line,
+   tab bar, dividers) into an NSImage for the `ns-scramble' GPU shader.  */
+- (NSImage *)captureFrameImage
+{
+  NSView *content = [[self window] contentView];
+  CALayer *frameLayer = [[content superview] layer];
+
+  if (!frameLayer)
+    return nil;
+
+  CGRect bounds = [frameLayer bounds];
+  CGFloat scale = MAX (1.0, [[self window] backingScaleFactor]);
+  size_t w = MAX (1, (size_t) lrint (bounds.size.width * scale));
+  size_t h = MAX (1, (size_t) lrint (bounds.size.height * scale));
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName (kCGColorSpaceSRGB);
+  CGContextRef ctx = CGBitmapContextCreate (NULL, w, h, 8, 0, cs,
+                                            kCGImageAlphaPremultipliedFirst
+                                            | kCGBitmapByteOrder32Little);
+  CGColorSpaceRelease (cs);
+  if (!ctx)
+    return nil;
+
+  CGContextScaleCTM (ctx, scale, scale);
+  CGColorRef bg = [[[self window] backgroundColor] CGColor];
+  if (bg)
+    {
+      CGContextSetFillColorWithColor (ctx, bg);
+      CGContextFillRect (ctx, bounds);
+    }
+  [frameLayer renderInContext: ctx];
+  CGImageRef cg = CGBitmapContextCreateImage (ctx);
+  CGContextRelease (ctx);
+  if (!cg)
+    return nil;
+
+  NSImage *img = [[[NSImage alloc] initWithCGImage: cg size: bounds.size]
+                  autorelease];
+  CGImageRelease (cg);
+  return img;
+}
+
+
+/* STYLE: 0 alien, 1 hackers, 2 vhs, 3 privacy.  INTENSITY 0 turns it off.  */
+- (void)setScramble: (int)style intensity: (double)intensity
+{
+  NSView *content = [[self window] contentView];
+  CALayer *frameLayer = [[content superview] layer];
+
+  scrambleStyle = style;
+  scrambleIntensity = intensity;
+  ns_drop_effect (&scrambleEffect);
+  if (intensity <= 0 || !frameLayer)
+    return;
+
+  NSImage *snap = [self captureFrameImage];
+  if (!snap)
+    return;
+
+  EffectUniforms look = { .noise = (float) intensity,
+                          .kind = (float) style,
+                          .pitch = 1,
+                          .pad = 1 };
+  scrambleEffect = [[EmacsEffect alloc] initWithImage: snap
+                                             interval: 0
+                                            intensity: 1
+                                                kinds: 0
+                                                 look: look];
+  [self placeEffect: scrambleEffect in: frameLayer z: 3];
+}
+
+
 /* Interference need not play to a window nobody can see.  */
 - (void)windowDidChangeOcclusionState: (NSNotification *)notification
 {
@@ -8557,6 +8804,7 @@ ns_drop_effect (EmacsEffect **effect)
   ns_drop_effect (&backgroundEffect);
   ns_drop_effect (&glassEffect);
   ns_drop_effect (&staticEffect);
+  ns_drop_effect (&scrambleEffect);
   [backgroundImageLayer removeFromSuperlayer];
   [backgroundImageLayer release];
   [backgroundImage release];

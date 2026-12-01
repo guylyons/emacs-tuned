@@ -4163,6 +4163,7 @@ static const struct frame_parm_table frame_parms[] =
   {"ns-dim-unfocused",		SYMBOL_INDEX (Qns_dim_unfocused)},
   {"ns-text-shadow",		SYMBOL_INDEX (Qns_text_shadow)},
   {"ns-background-image-alpha",	SYMBOL_INDEX (Qns_background_image_alpha)},
+  {"ns-scramble",		SYMBOL_INDEX (Qns_scramble)},
 #endif
 
   {"display",			SYMBOL_INDEX (Qdisplay)},
@@ -4247,6 +4248,7 @@ enum x_frame_parameter
   NS_DIM_UNFOCUSED,
   NS_TEXT_SHADOW,
   NS_BACKGROUND_IMAGE_ALPHA,
+  NS_SCRAMBLE,
 #endif
   DISPLAY,
   LEFT,
@@ -7460,6 +7462,7 @@ syms_of_frame (void)
   DEFSYM (Qns_dim_unfocused, "ns-dim-unfocused");
   DEFSYM (Qns_text_shadow, "ns-text-shadow");
   DEFSYM (Qns_background_image_alpha, "ns-background-image-alpha");
+  DEFSYM (Qns_scramble, "ns-scramble");
 #endif
 
   DEFSYM (Qalpha, "alpha");

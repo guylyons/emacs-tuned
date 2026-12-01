@@ -493,14 +493,14 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
   double backgroundImageFade;
   /* The layers that redraw the image (glitch, CRT), lay a CRT's
      scanlines and mask over the whole frame, and show interference.  */
-  EmacsEffect *backgroundEffect, *glassEffect, *staticEffect;
+  EmacsEffect *backgroundEffect, *glassEffect, *staticEffect, *scrambleEffect;
   /* `ns-background-glitch' settings; an interval of 0 is off.  */
   double glitchInterval, glitchIntensity;
   int glitchKinds;
-  /* `ns-crt' and `ns-interference' settings.  A target is 0 for off,
-     1 for the background image, 2 for the whole frame.  */
-  int crtTarget, crtMask, crtKind, noiseTarget;
-  double crtIntensity, crtPitch, crtCurve, noiseIntensity;
+  /* `ns-crt', `ns-interference' and `ns-scramble' settings.  A target is
+     0 for off, 1 for the background image, 2 for the whole frame.  */
+  int crtTarget, crtMask, crtKind, noiseTarget, scrambleStyle;
+  double crtIntensity, crtPitch, crtCurve, noiseIntensity, scrambleIntensity;
   /* A picture of the tab being dragged along the tab bar, the point
      where the button went down on it, and whether a drag from there
      may still show the picture.  */
@@ -554,6 +554,7 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
        scanline: (double)pitch mask: (int)mask curvature: (double)curvature
            kind: (int)kind;
 - (void) setInterference: (int)target intensity: (double)intensity;
+- (void) setScramble: (int)style intensity: (double)intensity;
 - (void) attachBackgroundImage;
 - (void) dropTabGhost;
 - (void) dragTabGhost: (NSEvent *)e;

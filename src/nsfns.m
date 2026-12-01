@@ -451,6 +451,38 @@ ns_set_interference (struct frame *f, Lisp_Object new_value,
     }
 }
 
+/* Scramble the whole live frame with a GPU CRT/VHS shader (`ns-scramble').
+   NEW_VALUE is nil for off, t for the default (`alien' at 100%), or a
+   plist with :style (alien, hackers, vhs, privacy) and :intensity (0..200).  */
+static void
+ns_set_scramble (struct frame *f, Lisp_Object new_value,
+                 Lisp_Object old_value)
+{
+  EmacsView *view = FRAME_NS_VIEW (f);
+
+  if (view)
+    {
+      int style = 0;
+      double intensity = 0;
+
+      if (!NILP (new_value))
+        {
+          Lisp_Object s = CONSP (new_value) ? plist_get (new_value, QCstyle)
+                                            : new_value;
+          if (EQ (s, Qhackers))
+            style = 1;
+          else if (EQ (s, Qvhs))
+            style = 2;
+          else if (EQ (s, Qprivacy))
+            style = 3;
+          intensity = ns_effect_number (new_value, QCintensity, 100, 0, 200) / 100;
+        }
+      block_input ();
+      [view setScramble: style intensity: intensity];
+      unblock_input ();
+    }
+}
+
 /* Fade every pane of F but the focused one into the background, as
    Ghostty does its unfocused splits.  NEW_VALUE is nil for off, t for
    the usual 0.3, or a number from 0 to 1 for how far they fade.  */
@@ -1365,6 +1397,7 @@ frame_parm_handler ns_frame_parm_handlers[] =
   ns_set_dim_unfocused,
   ns_set_text_shadow,
   ns_set_background_image_alpha,
+  ns_set_scramble,
 #endif
   NULL,
   NULL,
@@ -1816,6 +1849,8 @@ DEFUN ("x-create-frame", Fx_create_frame, Sx_create_frame,
                          NULL, NULL, RES_TYPE_BOOLEAN);
   gui_default_parameter (f, parms, Qns_background_image_alpha, Qnil,
                          NULL, NULL, RES_TYPE_NUMBER);
+  gui_default_parameter (f, parms, Qns_scramble, Qnil,
+                         NULL, NULL, RES_TYPE_BOOLEAN);
 #endif
   gui_default_parameter (f, parms, Qborders_respect_alpha_background, Qnil,
                          "bordersRespectAlphaBackground",
@@ -4502,6 +4537,10 @@ syms_of_nsfns (void)
   DEFSYM (Qnewpixie, "newpixie");
   DEFSYM (Qshadow, "shadow");
   DEFSYM (Qlight, "light");
+  DEFSYM (Qalien, "alien");
+  DEFSYM (Qhackers, "hackers");
+  DEFSYM (Qvhs, "vhs");
+  DEFSYM (Qprivacy, "privacy");
 
   DEFVAR_LISP ("ns-icon-type-alist", Vns_icon_type_alist,
                doc: /* Alist of elements (REGEXP . IMAGE) for images of icons associated to frames.
