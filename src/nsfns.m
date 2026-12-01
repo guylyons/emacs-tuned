@@ -475,6 +475,8 @@ ns_set_scramble (struct frame *f, Lisp_Object new_value,
             style = 2;
           else if (EQ (s, Qprivacy))
             style = 3;
+          else if (EQ (s, Qradar))
+            style = 4;
           intensity = ns_effect_number (new_value, QCintensity, 100, 0, 200) / 100;
         }
       block_input ();
@@ -4541,6 +4543,7 @@ syms_of_nsfns (void)
   DEFSYM (Qhackers, "hackers");
   DEFSYM (Qvhs, "vhs");
   DEFSYM (Qprivacy, "privacy");
+  DEFSYM (Qradar, "radar");
 
   DEFVAR_LISP ("ns-icon-type-alist", Vns_icon_type_alist,
                doc: /* Alist of elements (REGEXP . IMAGE) for images of icons associated to frames.
