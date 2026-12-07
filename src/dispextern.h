@@ -3667,6 +3667,9 @@ extern Lisp_Object find_hot_spot (Lisp_Object, int, int);
 
 extern int get_tab_bar_item_kbd (struct frame *, int, int, int *, bool *);
 extern bool tab_bar_tab_rect (struct frame *, int, int, Emacs_Rectangle *);
+extern Lisp_Object tab_bar_tab_key (struct frame *, int, int);
+extern bool tab_bar_bare_p (struct frame *, int, int);
+extern bool tab_bar_tabs_rect (struct frame *, Emacs_Rectangle *);
 extern Lisp_Object handle_tab_bar_click (struct frame *,
 					 int, int, bool, int);
 extern void handle_tool_bar_click (struct frame *,

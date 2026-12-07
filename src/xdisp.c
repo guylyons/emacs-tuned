@@ -15353,6 +15353,35 @@ get_tab_bar_item_kbd (struct frame *f, int x, int y, int *prop_idx,
 
 /* EXPORT:
 
+   Return the key of the tab-bar item at frame-relative X/Y on F if it
+   is a tab, which tab-bar.el names `current-tab' or `tab-N', else nil.  */
+
+Lisp_Object
+tab_bar_tab_key (struct frame *f, int x, int y)
+{
+  struct window *w;
+  struct glyph *glyph;
+  int area, vpos, hpos, prop_idx;
+  Lisp_Object key;
+
+  if (!WINDOWP (f->tab_bar_window) || !STRINGP (f->current_tab_bar_string))
+    return Qnil;
+
+  w = XWINDOW (f->tab_bar_window);
+  frame_to_window_pixel_xy (w, &x, &y);
+  glyph = x_y_to_hpos_vpos (w, x, y, &hpos, &vpos, 0, 0, &area);
+  if (glyph == NULL || !tab_bar_item_info (f, glyph, &prop_idx, NULL))
+    return Qnil;
+
+  key = AREF (f->tab_bar_items, prop_idx + TAB_BAR_ITEM_KEY);
+  return (SYMBOLP (key)
+	  && (strcmp (SSDATA (SYMBOL_NAME (key)), "current-tab") == 0
+	      || strncmp (SSDATA (SYMBOL_NAME (key)), "tab-", 4) == 0)
+	  ? key : Qnil);
+}
+
+/* EXPORT:
+
    If frame-relative X/Y on F is over a tab of the tab bar, as opposed
    to a button, a separator or a group, store the tab's frame-relative
    pixel rectangle in *RECT and return true.  */
@@ -15402,6 +15431,54 @@ tab_bar_tab_rect (struct frame *f, int x, int y, Emacs_Rectangle *rect)
   return true;
 }
 
+/* EXPORT:
+
+   If the first row of F's tab bar shows tabs, store the frame-relative
+   pixel rectangle from the first of them to the last in *RECT and
+   return true.  */
+
+bool
+tab_bar_tabs_rect (struct frame *f, Emacs_Rectangle *rect)
+{
+  struct window *w;
+  struct glyph_row *row;
+  struct glyph *g;
+  int x = 0, left = -1, right = -1, idx;
+  Lisp_Object key;
+
+  if (!WINDOWP (f->tab_bar_window) || !STRINGP (f->current_tab_bar_string))
+    return false;
+  w = XWINDOW (f->tab_bar_window);
+  if (!w->current_matrix || w->current_matrix->nrows < 1)
+    return false;
+  row = MATRIX_ROW (w->current_matrix, 0);
+  if (!row->enabled_p)
+    return false;
+  for (g = row->glyphs[TEXT_AREA];
+       g < row->glyphs[TEXT_AREA] + row->used[TEXT_AREA];
+       x += g->pixel_width, g++)
+    {
+      if (!tab_bar_item_info (f, g, &idx, NULL))
+	continue;
+      /* tab-bar.el names a tab's item `current-tab' or `tab-N'.  */
+      key = AREF (f->tab_bar_items, idx + TAB_BAR_ITEM_KEY);
+      if (!SYMBOLP (key)
+	  || !(strcmp (SSDATA (SYMBOL_NAME (key)), "current-tab") == 0
+	       || strncmp (SSDATA (SYMBOL_NAME (key)), "tab-", 4) == 0))
+	continue;
+      if (left < 0)
+	left = x;
+      right = x + g->pixel_width;
+    }
+  if (left < 0)
+    return false;
+  rect->x = WINDOW_TO_FRAME_PIXEL_X (w, row->x + left);
+  rect->y = WINDOW_TO_FRAME_PIXEL_Y (w, row->y);
+  rect->width = right - left;
+  rect->height = row->height;
+  return true;
+}
+
 /* Whether frame-relative X/Y on F is over something on the tab bar a
    click acts on, a tab or the new-tab button, which take a hand.  */
 
@@ -15424,6 +15501,29 @@ tab_bar_hand_p (struct frame *f, int x, int y)
     return false;
   key = AREF (f->tab_bar_items, prop_idx + TAB_BAR_ITEM_KEY);
   return SYMBOLP (key) && strcmp (SSDATA (SYMBOL_NAME (key)), "add-tab") == 0;
+}
+
+/* Whether frame-relative X/Y on F's tab bar is over nothing a click
+   acts on: the bare bar, or an item that is not a tab and is bound to
+   `ignore', a spacer for one.  */
+
+bool
+tab_bar_bare_p (struct frame *f, int x, int y)
+{
+  Emacs_Rectangle rect;
+  struct glyph *glyph;
+  int hpos, vpos, area, prop_idx;
+
+  if (tab_bar_tab_rect (f, x, y, &rect))
+    return false;
+  if (!WINDOWP (f->tab_bar_window) || !STRINGP (f->current_tab_bar_string))
+    return true;
+  frame_to_window_pixel_xy (XWINDOW (f->tab_bar_window), &x, &y);
+  glyph = x_y_to_hpos_vpos (XWINDOW (f->tab_bar_window), x, y,
+			    &hpos, &vpos, 0, 0, &area);
+  return (glyph == NULL || !tab_bar_item_info (f, glyph, &prop_idx, NULL)
+	  || EQ (AREF (f->tab_bar_items, prop_idx + TAB_BAR_ITEM_BINDING),
+		 intern_c_string ("ignore")));
 }
 
 /* EXPORT:

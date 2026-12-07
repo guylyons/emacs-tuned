@@ -514,7 +514,7 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
      now (nil for none), the block that shows it, and the highlight
      under the tab the pointer is over.  */
   Lisp_Object tabDropSide;
-  CALayer *tabDropZone, *tabHover;
+  CALayer *tabDropZone;
   /* `ns-dim-unfocused': how far unfocused panes fade (0 for off), the
      layer that fades them, and the windows' and the focused pane's
      rectangles it was last drawn for.  */
@@ -522,6 +522,25 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
   unsigned long paneDimBgPixel;
   CAShapeLayer *paneDim;
   NSRect paneDimAll, paneDimLit;
+  /* `ns-pane-border': whether it is on, the corners' radius, how far
+     outside the pane the border runs, the
+     colours asked for (nil for the defaults), the layers that rule
+     the panes and the focused one, and the panes' corners outside
+     those rules, in the view's coordinates.  */
+  BOOL paneBorder;
+  double paneRadius, panePad, panePadBelow, paneEchoPad;
+  NSColor *paneColor, *paneFocusColor;
+  CAShapeLayer *paneEdges, *paneFocus;
+  CGPathRef paneCornerPath;
+  /* `ns-glass': 0 for none, 1 for regular glass, 2 for clear; how far
+     the glass behind the tabs stops short of the tab bar above and
+     below, or negative above for no glass there; and the glass views,
+     one to a pane and then the tabs'.  */
+  int glassKind;
+  double glassTabsAbove, glassTabsBelow;
+  NSMutableArray *paneGlass;
+  /* `ns-full-size-content': the content runs under the title bar.  */
+  BOOL fullSizeContent;
 @public
   struct frame *emacsframe;
   int scrollbarsNeedingUpdate;
@@ -562,6 +581,17 @@ enum { GLITCH_DRIFT = 1, GLITCH_HARD = 2, GLITCH_ZOOM = 4, GLITCH_SCROLL = 8,
 - (void) hoverTab: (NSPoint)p;
 - (void) setPaneDim: (double)amount;
 - (BOOL) updatePaneDim;
+- (void) setPaneBorder: (double)radius padding: (double)pad
+		 below: (double)below echo: (double)echo
+		 color: (NSColor *)color focus: (NSColor *)focus;
+- (NSRect) paneCard: (struct window *)w;
+- (BOOL) updatePaneBorder;
+- (void) setGlass: (int)kind tabsAbove: (double)above below: (double)below;
+- (void) placeGlass: (NSUInteger)i at: (NSRect)r radius: (CGFloat)radius;
+- (void) trimGlass: (NSUInteger)count;
+- (void) roundPaneCorners: (CGContextRef)ctx;
+- (void) setFullSizeContent: (BOOL)on;
+- (void) placeWindowButtons;
 #if defined (NS_IMPL_COCOA) && MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
 - (void) updateCollectionBehavior;
 #endif

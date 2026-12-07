@@ -504,6 +504,104 @@ ns_set_dim_unfocused (struct frame *f, Lisp_Object new_value,
     }
 }
 
+/* Frame each pane of F in a rounded border, as a card, the focused
+   pane's in a colour of its own.  NEW_VALUE is nil for none, t for the
+   defaults, a number for the corners' radius in points, or a plist:
+   :radius (default 10), :padding how far outside the pane the border
+   runs, into the dividers and the internal border, which Lisp makes
+   wide enough (default 0), :padding-below the same below the pane
+   alone (default :padding), :echo-padding to frame the echo area too,
+   as a bar across the frame, that far above and below it (default
+   none), :color the border's colour (default a faint
+   foreground) and :focus the focused pane's (default the cursor's, or
+   `none' for the same as the rest).  */
+static void
+ns_set_pane_border (struct frame *f, Lisp_Object new_value,
+                    Lisp_Object old_value)
+{
+  EmacsView *view = FRAME_NS_VIEW (f);
+  Lisp_Object color = CONSP (new_value) ? plist_get (new_value, QCcolor) : Qnil;
+  Lisp_Object focus = CONSP (new_value) ? plist_get (new_value, QCfocus) : Qnil;
+  NSColor *col = nil, *lit = nil;
+  double pad = (CONSP (new_value)
+                ? ns_effect_number (new_value, QCpadding, 0, 0, 64) : 0);
+
+  if (!view)
+    return;
+  block_input ();
+  /* A clear focus colour stands for none.  */
+  if (EQ (focus, Qnone))
+    lit = [NSColor clearColor];
+  if ((STRINGP (color) && ns_lisp_to_color (color, &col))
+      || (STRINGP (focus) && ns_lisp_to_color (focus, &lit)))
+    {
+      unblock_input ();
+      store_frame_param (f, Qns_pane_border, old_value);
+      error ("Unknown color");
+    }
+  [view setPaneBorder: (NUMBERP (new_value)
+                        ? fmax (0, fmin (XFLOATINT (new_value), 64))
+                        : CONSP (new_value)
+                        ? ns_effect_number (new_value, QCradius, 10, 0, 64)
+                        : NILP (new_value) ? -1 : 10)
+              padding: pad
+                below: (CONSP (new_value)
+                        ? ns_effect_number (new_value, QCpadding_below,
+                                            pad, 0, 64)
+                        : 0)
+                 echo: (CONSP (new_value)
+                        ? ns_effect_number (new_value, QCecho_padding,
+                                            -1, 0, 64)
+                        : -1)
+                color: col focus: lit];
+  unblock_input ();
+}
+
+/* Run F's content under its title bar, so that the tab bar sits beside
+   the window's buttons, when NEW_VALUE is non-nil.  The title is
+   hidden, and the bare tab bar drags the window as the title bar
+   did.  */
+static void
+ns_set_full_size_content (struct frame *f, Lisp_Object new_value,
+                          Lisp_Object old_value)
+{
+  EmacsView *view = FRAME_NS_VIEW (f);
+
+  if (view)
+    {
+      block_input ();
+      [view setFullSizeContent: !NILP (new_value)];
+      unblock_input ();
+    }
+}
+
+/* Lay the system's glass (Liquid Glass, macOS 26) under F's panes, each
+   pane's card of `ns-pane-border' a sheet of it, when NEW_VALUE is
+   non-nil.  NEW_VALUE may be `clear' for clear glass in place of the
+   regular, frosted kind, or a plist: :style is `regular' or `clear',
+   and :tabs is a list (ABOVE BELOW) for one more sheet behind the tabs
+   of the tab bar, stopping that many pixels short of the bar above and
+   below.  The glass shows as far as the frame's background lets it
+   (`alpha-background').  */
+static void
+ns_set_glass (struct frame *f, Lisp_Object new_value, Lisp_Object old_value)
+{
+  EmacsView *view = FRAME_NS_VIEW (f);
+  Lisp_Object style = (CONSP (new_value)
+                       ? plist_get (new_value, QCstyle) : new_value);
+  Lisp_Object tabs = CONSP (new_value) ? plist_get (new_value, QCtabs) : Qnil;
+  Lisp_Object below = CAR_SAFE (CDR_SAFE (tabs));
+
+  if (!view)
+    return;
+  block_input ();
+  [view setGlass: NILP (new_value) ? 0 : EQ (style, Qclear) ? 2 : 1
+       tabsAbove: (NUMBERP (CAR_SAFE (tabs))
+                   ? fmax (0, XFLOATINT (XCAR (tabs))) : -1)
+           below: NUMBERP (below) ? fmax (0, XFLOATINT (below)) : 0];
+  unblock_input ();
+}
+
 /* Draw F's text with a halo when the background is translucent
    (`alpha-background'), so that it can be read over whatever shows
    through.  NEW_VALUE is nil for none, t for the default, a number for
@@ -1400,6 +1498,9 @@ frame_parm_handler ns_frame_parm_handlers[] =
   ns_set_text_shadow,
   ns_set_background_image_alpha,
   ns_set_scramble,
+  ns_set_pane_border,
+  ns_set_full_size_content,
+  ns_set_glass,
 #endif
   NULL,
   NULL,
@@ -1852,6 +1953,12 @@ DEFUN ("x-create-frame", Fx_create_frame, Sx_create_frame,
   gui_default_parameter (f, parms, Qns_background_image_alpha, Qnil,
                          NULL, NULL, RES_TYPE_NUMBER);
   gui_default_parameter (f, parms, Qns_scramble, Qnil,
+                         NULL, NULL, RES_TYPE_BOOLEAN);
+  gui_default_parameter (f, parms, Qns_pane_border, Qnil,
+                         NULL, NULL, RES_TYPE_BOOLEAN);
+  gui_default_parameter (f, parms, Qns_full_size_content, Qnil,
+                         NULL, NULL, RES_TYPE_BOOLEAN);
+  gui_default_parameter (f, parms, Qns_glass, Qnil,
                          NULL, NULL, RES_TYPE_BOOLEAN);
 #endif
   gui_default_parameter (f, parms, Qborders_respect_alpha_background, Qnil,
@@ -4533,6 +4640,13 @@ syms_of_nsfns (void)
   DEFSYM (QCtarget, ":target");
   DEFSYM (QCscanline, ":scanline");
   DEFSYM (QCcurvature, ":curvature");
+  DEFSYM (QCradius, ":radius");
+  DEFSYM (QCpadding, ":padding");
+  DEFSYM (QCpadding_below, ":padding-below");
+  DEFSYM (QCecho_padding, ":echo-padding");
+  DEFSYM (Qclear, "clear");
+  DEFSYM (QCtabs, ":tabs");
+  DEFSYM (QCfocus, ":focus");
   DEFSYM (Qgrille, "grille");
   DEFSYM (QClook, ":look");
   DEFSYM (Qlottes, "lottes");

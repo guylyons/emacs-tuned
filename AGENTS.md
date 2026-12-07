@@ -21,8 +21,8 @@ What the fork adds
 
 Everything is on top of an upstream import (commit 8471e49) and lives
 in the NS port: src/nsterm.m, src/nsterm.h, src/nsfns.m, src/nsfont.m,
-src/macfont.m, plus small hooks in src/frame.c, src/image.c and
-configure.ac.  'git diff 8471e49 --stat' shows the whole fork.
+src/macfont.m, plus small hooks in src/frame.c, src/image.c,
+src/window.c, src/window.h, src/xdisp.c and configure.ac.  'git diff 8471e49 --stat' shows the whole fork.
 
 Build tuning (build-macos.sh)
   Native compilation ahead of time, tree-sitter, GnuTLS, no D-Bus, and
@@ -65,6 +65,56 @@ Frame parameters
                          points of blur, or a number up to 16.  Drawn
                          in macfont_draw (src/macfont.m); about doubles
                          the time to draw text.
+  ns-pane-border         Each pane is a card: a rounded border round
+                         it, the focused pane's in a colour of its own
+                         while there is more than one, with the window
+                         dividers as the gaps between.  t, a radius in
+                         points, or a plist: :radius (default 10),
+                         :padding (default 0), :color (default a faint
+                         foreground), :focus (default the cursor's
+                         colour, or none for no colour of its own).
+                         With :padding the border runs that far outside
+                         the pane, in the dividers and the internal
+                         border, which Lisp must make wide enough; the
+                         mode line is then a bar in the card and its
+                         corners are rounded too.  :padding-below is
+                         the padding below the pane alone, for a mode
+                         line that sits low in its card.  :echo-padding
+                         frames the echo area too, as a bar across the
+                         bottom of the frame, that far above and below
+                         it; under ns-glass it is a sheet of glass like
+                         the panes.  Emacs draws a
+                         pane square, so its corners outside the border
+                         are repainted as the gaps are, in the surface
+                         itself just before it is shown
+                         (roundPaneCorners: in src/nsterm.m): a layer
+                         over them would show on a translucent frame.
+                         Dividers take the frame's alpha-background for
+                         the same reason, and the unfocused-pane fade
+                         is masked to the cards.
+  ns-full-size-content   The frame runs under the title bar, which
+                         leaves the tab bar beside the window's buttons
+                         and hides the title.  The buttons are centred
+                         on the tab bar's height (placeWindowButtons).
+                         The bare tab bar then drags the window, and
+                         zooms it on a double click (tab_bar_bare_p in
+                         src/xdisp.c).  Lisp has to keep the tabs clear
+                         of the buttons.
+  ns-glass               The system's glass (Liquid Glass, macOS 26)
+                         under the panes: each card of ns-pane-border
+                         is a sheet of it.  t, clear for clear glass in
+                         place of the regular frosted kind, or a plist:
+                         :style (regular or clear) and :tabs (ABOVE
+                         BELOW) for one more sheet behind the tabs of
+                         the tab bar, that far short of the bar above
+                         and below (tab_bar_tabs_rect in src/xdisp.c).
+                         The sheets are NSGlassEffectViews in the
+                         frame view under the content view
+                         (placeGlass:at:radius: in src/nsterm.m), so
+                         Emacs's text lies on the glass, which shows as
+                         far as alpha-background lets it and bends the
+                         background image behind it.  Not yet tried
+                         under the CRT, the snow or full screen.
   A new parameter needs an entry in three lists kept in step: the
   frame_parms table and enum x_frame_parameter in src/frame.c, and
   ns_frame_parm_handlers in src/nsfns.m.
@@ -81,6 +131,12 @@ Display
   An image or stretch in a boxed face draws its underline and overline
   again after the box, which is painted last and would hide them.
 
+Windows
+  window-bottommost-divider-width narrows the bottom divider of the
+  windows just above the minibuffer window, which have no pane below
+  to be parted from (WINDOW_BOTTOM_DIVIDER_WIDTH in src/window.h; the
+  variable is in src/window.c).  Negative, the default, changes nothing.
+
 Tab bar
   Dragging a tab carries a picture of it along the tab bar under the
   pointer (dragTabGhost: in src/nsterm.m; tab_bar_tab_rect in
@@ -94,11 +150,16 @@ Tab bar
   window (nil for all) in ns-tab-drop-window, and
   tab-bar-mouse-move-tab hands them to
   tab-bar-merge-tab-at-side (lisp/tab-bar.el), which moves the tab's
-  windows beside the recent tab's and closes it.  The tab under the
-  pointer gets a soft highlight (hoverTab:) whose underline, in the
-  cursor colour, flickers in like a torn video signal
-  (ns_glitch_layer).  Tabs and the new-tab button take a pointing
-  hand (tab_bar_hand_p in src/xdisp.c).
+  windows beside the recent tab's and closes it.  The key of the tab
+  under the pointer is left in ns-tab-hover (hoverTab:;
+  tab_bar_tab_key in src/xdisp.c) and the tab bar redisplayed when it
+  changes, so Lisp that draws the tabs shows the hover; nothing is
+  drawn over them.  ns-tab-hover-shape, a list (DX DY RADIUS BELOW),
+  describes tabs that Lisp draws as pills smaller than their
+  rectangle; only DY and BELOW are used, to centre the window's
+  buttons on pills that lie low in the bar (ns_tab_band_shift).  Tabs
+  and the new-tab button take a pointing hand (tab_bar_hand_p in
+  src/xdisp.c).
   The windows meant are the main window's (ns_main_window): side
   windows are no place to drop.
   A row of text is dragged the same way out of a buffer that sets
@@ -112,9 +173,9 @@ How it is built
 
 The effects are Core Animation layers attached to the window's frame
 view (the superview of the content view), ordered by zPosition: the
-background image at -1, the unfocused-pane fade at 0.3, the tab drop
-zone at 0.4, the tab hover at
-0.45, the tab drag ghost at 0.5, snow at 1, the CRT glass pane at 2.
+background image at -1, the
+unfocused-pane fade at 0.3, the panes' borders at 0.35, the tab drop
+zone at 0.4, the tab drag ghost at 0.5, snow at 1, the CRT glass pane at 2.
 See
 attachOverlays: and placeEffect:in:z: in src/nsterm.m.
 

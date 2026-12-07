@@ -1290,7 +1290,10 @@ ns_update_end (struct frame *f)
      ns_select_1 skips while subprocess output is pending.  */
   if ([NSThread isMainThread])
     {
+      /* In this order: the borders clip the fade to the panes.  */
       BOOL changed = [view updatePaneDim];
+      changed |= [view updatePaneBorder];
+      [view placeWindowButtons];
       BOOL presented = [(EmacsLayer *) [view layer] displayIfDamaged];
       if (changed || presented)
         [CATransaction flush];
@@ -3601,35 +3604,39 @@ ns_draw_window_divider (struct window *w, int x0, int x1, int y0, int y1)
 
   NSTRACE ("ns_draw_window_divider");
 
+  /* A divider takes the frame's `alpha-background', as the internal
+     border does, so that the gaps between panes painted in the
+     background colour cannot be told from the panes.  */
+
   ns_focus (f, &divider, 1);
 
   if ((y1 - y0 > x1 - x0) && (x1 - x0 >= 3))
     /* A vertical divider, at least three pixels wide: Draw first and
        last pixels differently.  */
     {
-      [[NSColor colorWithUnsignedLong:color_first] set];
+      [ns_background_color (f, color_first) set];
       NSRectFill(NSMakeRect (x0, y0, 1, y1 - y0));
-      [[NSColor colorWithUnsignedLong:color] set];
+      [ns_background_color (f, color) set];
       NSRectFill(NSMakeRect (x0 + 1, y0, x1 - x0 - 2, y1 - y0));
-      [[NSColor colorWithUnsignedLong:color_last] set];
+      [ns_background_color (f, color_last) set];
       NSRectFill(NSMakeRect (x1 - 1, y0, 1, y1 - y0));
     }
   else if ((x1 - x0 > y1 - y0) && (y1 - y0 >= 3))
     /* A horizontal divider, at least three pixels high: Draw first and
        last pixels differently.  */
     {
-      [[NSColor colorWithUnsignedLong:color_first] set];
+      [ns_background_color (f, color_first) set];
       NSRectFill(NSMakeRect (x0, y0, x1 - x0, 1));
-      [[NSColor colorWithUnsignedLong:color] set];
+      [ns_background_color (f, color) set];
       NSRectFill(NSMakeRect (x0, y0 + 1, x1 - x0, y1 - y0 - 2));
-      [[NSColor colorWithUnsignedLong:color_last] set];
+      [ns_background_color (f, color_last) set];
       NSRectFill(NSMakeRect (x0, y1 - 1, x1 - x0, 1));
     }
   else
     {
       /* In any other case do not draw the first and last pixels
          differently.  */
-      [[NSColor colorWithUnsignedLong:color] set];
+      [ns_background_color (f, color) set];
       NSRectFill(divider);
     }
 
@@ -8847,10 +8854,18 @@ ns_drop_effect (EmacsEffect **effect)
     [nonfs_window release];
 
   [self dropTabGhost];
-  [tabHover removeFromSuperlayer];
-  [tabHover release];
   [paneDim removeFromSuperlayer];
   [paneDim release];
+  CGPathRelease (paneCornerPath);
+  glassKind = 0;
+  [self trimGlass: 0];
+  [paneGlass release];
+  [paneEdges removeFromSuperlayer];
+  [paneEdges release];
+  [paneFocus removeFromSuperlayer];
+  [paneFocus release];
+  [paneColor release];
+  [paneFocusColor release];
   ns_drop_effect (&backgroundEffect);
   ns_drop_effect (&glassEffect);
   ns_drop_effect (&staticEffect);
@@ -9842,6 +9857,19 @@ ns_row_drag_at (struct frame *f, NSPoint p, NSRect *window, NSRect *row)
 	{
 	  NSRect row;
 
+	  /* Under `ns-full-size-content' the tab bar is the title bar,
+	     so its bare stretches move the window, and zoom it on a
+	     double click.  */
+	  if (tab_bar_p && fullSizeContent && ![self isFullscreen]
+	      && tab_bar_bare_p (emacsframe, lrint (p.x), lrint (p.y)))
+	    {
+	      if ([theEvent clickCount] == 2)
+		[[self window] performZoom: self];
+	      else
+		[[self window] performWindowDragWithEvent: theEvent];
+	      return;
+	    }
+
 	  rowDrag = NSZeroRect;
 	  tabArmed = (tab_bar_p
 		      || ns_row_drag_at (emacsframe, p, &rowDrag, &row));
@@ -10106,149 +10134,40 @@ ns_tab_drop_side_at (struct frame *f, NSPoint p, NSRect *pane,
 }
 
 
-/* Shake LAYER sideways for DURATION seconds in a few hard steps, blinking
-   through the OPACITY values, as a bad video signal tears a line.  */
-static void
-ns_glitch_layer (CALayer *layer, NSArray *opacity, CGFloat reach,
-		 double duration)
+/* How far below the middle of the tab bar the middle of its tabs lies:
+   half of what the fourth element of `ns-tab-hover-shape' takes off the
+   second.  */
+static CGFloat
+ns_tab_band_shift (void)
 {
-  NSMutableArray *moves = [NSMutableArray array];
-  CAKeyframeAnimation *blink, *shake;
-  CAAnimationGroup *group = [CAAnimationGroup animation];
-  NSUInteger i, n = [opacity count];
+  Lisp_Object dy = CAR_SAFE (CDR_SAFE (ns_tab_hover_shape));
+  Lisp_Object below
+    = CAR_SAFE (CDR_SAFE (CDR_SAFE (CDR_SAFE (ns_tab_hover_shape))));
 
-  for (i = 0; i < n; i++)
-    {
-      CGFloat dx = (i + 1 == n ? 0
-		    : ((CGFloat) arc4random_uniform (2001) / 1000 - 1) * reach);
-      CGFloat sy = i + 1 == n ? 1 : 1 + arc4random_uniform (3) * 0.5;
-      CATransform3D t = CATransform3DMakeTranslation (dx, 0, 0);
-
-      [moves addObject: [NSValue valueWithCATransform3D:
-				   CATransform3DScale (t, 1, sy, 1)]];
-    }
-  blink = [CAKeyframeAnimation animationWithKeyPath: @"opacity"];
-  [blink setValues: opacity];
-  [blink setCalculationMode: kCAAnimationDiscrete];
-  shake = [CAKeyframeAnimation animationWithKeyPath: @"transform"];
-  [shake setValues: moves];
-  [shake setCalculationMode: kCAAnimationDiscrete];
-  [group setAnimations: @[blink, shake]];
-  [group setDuration: duration];
-  [layer addAnimation: group forKey: @"glitch"];
+  return (NUMBERP (dy) && NUMBERP (below)
+	  ? (XFLOATINT (dy) - XFLOATINT (below)) / 2 : 0);
 }
 
-
-/* Softly light the tab under view point P, or nothing if P is not on
-   a tab or a button is held.  The light slides from tab to tab, and
-   its underline in the cursor colour flickers in on each one.
-   shortcut: it follows the pointer only, so it may sit over a stale
-   rectangle when the tab bar changes under a still pointer.  */
+/* Leave in `ns-tab-hover' the key of the tab under view point P, or
+   nil if P is not on a tab or a button is held.  Lisp draws the tabs,
+   and so what the pointer does to one.  */
 - (void)hoverTab: (NSPoint)p
 {
-  NSView *frameView = [[[self window] contentView] superview];
-  Emacs_Rectangle tab;
-  NSRect r;
-  NSColor *bg, *accent;
-  BOOL dark;
-  CALayer *edge;
-  CGRect line;
+  Lisp_Object key = Qnil, frame;
 
-  if (tabGhost || [NSEvent pressedMouseButtons] || ![frameView layer]
-      || !NSPointInRect (p, [self bounds])
-      || !tab_bar_tab_rect (emacsframe, lrint (p.x), lrint (p.y), &tab))
-    {
-      if ([tabHover opacity] > 0)
-	{
-	  [CATransaction begin];
-	  [CATransaction setAnimationDuration: 0.2];
-	  [tabHover setOpacity: 0];
-	  [CATransaction commit];
-	}
-      return;
-    }
-
-  r = [self convertRect: NSMakeRect (tab.x, tab.y, tab.width, tab.height)
-		 toView: frameView];
-  r = NSInsetRect (r, 1, 1);
-  if (NSEqualRects (r, [tabHover frame]) && [tabHover opacity] > 0)
+  if (!tabGhost && ![NSEvent pressedMouseButtons]
+      && NSPointInRect (p, [self bounds]))
+    key = tab_bar_tab_key (emacsframe, lrint (p.x), lrint (p.y));
+  if (EQ (key, ns_tab_hover))
     return;
 
-  bg = [[NSColor colorWithUnsignedLong: FRAME_BACKGROUND_PIXEL (emacsframe)]
-	 colorUsingColorSpace: [NSColorSpace sRGBColorSpace]];
-  dark = (0.3 * [bg redComponent] + 0.59 * [bg greenComponent]
-	  + 0.11 * [bg blueComponent]) < 0.5;
-  if (!tabHover)
-    {
-      tabHover = [[CALayer alloc] init];
-      [CATransaction begin];
-      [CATransaction setDisableActions: YES];
-      [tabHover setCornerRadius: 5];
-      [tabHover setOpacity: 0];
-      [tabHover setZPosition: 0.45];
-      /* The underline: an accent line, and a red and a cyan ghost of it
-	 that show only while it glitches.  */
-      edge = [CALayer layer];
-      [edge addSublayer: [CALayer layer]];
-      [edge addSublayer: [CALayer layer]];
-      [edge addSublayer: [CALayer layer]];
-      [[[edge sublayers] objectAtIndex: 0] setBackgroundColor:
-	  [[NSColor colorWithSRGBRed: 1 green: 0.1 blue: 0.3 alpha: 0.8] CGColor]];
-      [[[edge sublayers] objectAtIndex: 1] setBackgroundColor:
-	  [[NSColor colorWithSRGBRed: 0 green: 0.9 blue: 1 alpha: 0.8] CGColor]];
-      [[[edge sublayers] objectAtIndex: 0] setOpacity: 0];
-      [[[edge sublayers] objectAtIndex: 1] setOpacity: 0];
-      [tabHover addSublayer: edge];
-      [[frameView layer] addSublayer: tabHover];
-      [CATransaction commit];
-    }
-  edge = [[tabHover sublayers] firstObject];
-  accent = FRAME_CURSOR_COLOR (emacsframe);
-  if (!accent)
-    accent = [NSColor controlAccentColor];
-  /* Along the bottom of the tab, which is the top in a flipped view.  */
-  line = CGRectMake (4, [frameView isFlipped] ? NSHeight (r) - 2 : 0,
-		     NSWidth (r) - 8, 2);
-
-  [CATransaction begin];
-  [CATransaction setDisableActions: YES];
-  [tabHover setBackgroundColor:
-	      [[NSColor colorWithWhite: dark ? 1 : 0
-				 alpha: dark ? 0.08 : 0.06] CGColor]];
-  /* Appearing, it fades in where it is; shown, it slides over.  */
-  if ([tabHover opacity] == 0)
-    {
-      [tabHover setFrame: r];
-      [edge setFrame: line];
-    }
-  [[[edge sublayers] lastObject] setBackgroundColor: [accent CGColor]];
-  for (CALayer *bar in [edge sublayers])
-    [bar setFrame: [edge bounds]];
-  [CATransaction commit];
-
-  [CATransaction begin];
-  [CATransaction setDisableActions: ns_reduce_motion ()];
-  [CATransaction setAnimationDuration: 0.14];
-  [tabHover setFrame: r];
-  [edge setFrame: line];
-  for (CALayer *bar in [edge sublayers])
-    [bar setFrame: CGRectMake (0, 0, line.size.width, line.size.height)];
-  [CATransaction commit];
-  [CATransaction begin];
-  [CATransaction setAnimationDuration: 0.14];
-  [tabHover setOpacity: 1];
-  [CATransaction commit];
-
-  /* Arriving on a tab, the underline flickers in like a torn signal.  */
-  if (!ns_reduce_motion ())
-    {
-      ns_glitch_layer ([[edge sublayers] lastObject],
-		       @[@0, @1, @0.2, @1, @0.5, @1], 6, 0.3);
-      ns_glitch_layer ([[edge sublayers] objectAtIndex: 0],
-		       @[@1, @0, @0.8, @0, @0.6, @0], 10, 0.3);
-      ns_glitch_layer ([[edge sublayers] objectAtIndex: 1],
-		       @[@0.8, @1, @0, @0.7, @0, @0], 10, 0.3);
-    }
+  ns_tab_hover = key;
+  /* Have the tab bar's items made again, and a help event bring on
+     the redisplay that does it: pointer motion alone brings none.  */
+  update_mode_lines = 23;
+  XSETFRAME (frame, emacsframe);
+  gen_help_event (Qnil, frame, Qnil, Qnil, 0);
+  ns_send_appdefined (-1);
 }
 
 
@@ -10308,6 +10227,14 @@ ns_glitch_layer (CALayer *layer, NSArray *opacity, CGFloat reach,
 		    NSMakeRect (WINDOW_LEFT_EDGE_X (w), WINDOW_TOP_EDGE_Y (w),
 				WINDOW_PIXEL_WIDTH (w), WINDOW_PIXEL_HEIGHT (w))
 		       toView: frameView];
+      /* Panes framed as cards (`ns-pane-border') fade as cards: the
+	 hole is the focused card, and the borders' mask keeps the rest
+	 to the other cards.  */
+      if (paneBorder)
+	{
+	  all = NSInsetRect (all, -panePad, -panePad);
+	  lit = [self convertRect: [self paneCard: w] toView: frameView];
+	}
     }
 
   bgPixel = FRAME_BACKGROUND_PIXEL (f);
@@ -10382,6 +10309,405 @@ ns_glitch_layer (CALayer *layer, NSArray *opacity, CGFloat reach,
   paneDimBgPixel = bgPixel;
   paneDimLastAmount = paneDimAmount;
   return YES;
+}
+
+
+/* What `ns_pane_paths_add' adds a pane to: the view and its frame view, the
+   focused pane (NULL for none), the corners' radius, and the paths of
+   the corners to round off (in the view's coordinates, the rest in the
+   frame view's), of the borders, of the focused pane's border, and of
+   the panes as rounded cards.  */
+struct ns_pane_paths
+{
+  EmacsView *view;
+  NSView *frameView;
+  struct window *focus;
+  CGFloat radius, pad, echo;
+  CGMutablePathRef corners, edges, lit, cards;
+  NSUInteger glass;
+};
+
+/* Add each pane in WINDOW, its siblings and their children, less the
+   dividers that part it from its neighbours, to the paths in P.  */
+static void
+ns_pane_paths_add (Lisp_Object window, struct ns_pane_paths *p)
+{
+  struct window *w;
+  NSRect v;
+  CGRect r;
+  CGFloat rad;
+
+  if (!WINDOWP (window))
+    return;
+  w = XWINDOW (window);
+  ns_pane_paths_add (w->next, p);
+  if (WINDOWP (w->contents))
+    {
+      ns_pane_paths_add (w->contents, p);
+      return;
+    }
+  if ((MINI_WINDOW_P (w) && p->echo < 0) || !BUFFERP (w->contents))
+    return;
+  v = [p->view paneCard: w];
+  r = NSRectToCGRect ([p->view convertRect: v toView: p->frameView]);
+  if (CGRectGetWidth (r) < 4 || CGRectGetHeight (r) < 4)
+    return;
+  rad = fmin (p->radius,
+	      fmin (CGRectGetWidth (r), CGRectGetHeight (r)) / 2 - 1);
+  /* `ns-glass': the card is a sheet of glass.  */
+  [p->view placeGlass: p->glass++ at: NSRectFromCGRect (r) radius: rad];
+  CGPathAddRect (p->corners, NULL, NSRectToCGRect (v));
+  CGPathAddRoundedRect (p->corners, NULL, NSRectToCGRect (v), rad, rad);
+  /* A padded card's mode line is a bar within it, rounded to suit.  */
+  if (p->pad > 0 && WINDOW_MODE_LINE_HEIGHT (w) >= 8)
+    {
+      CGRect bar
+	= CGRectMake (WINDOW_LEFT_EDGE_X (w),
+		      (WINDOW_BOTTOM_EDGE_Y (w)
+		       - WINDOW_BOTTOM_DIVIDER_WIDTH (w)
+		       - WINDOW_MODE_LINE_HEIGHT (w)),
+		      (WINDOW_PIXEL_WIDTH (w)
+		       - WINDOW_RIGHT_DIVIDER_WIDTH (w)),
+		      WINDOW_MODE_LINE_HEIGHT (w));
+      CGFloat round = fmin (fmax (0, p->radius - 2),
+			    CGRectGetHeight (bar) / 2);
+
+      CGPathAddRect (p->corners, NULL, bar);
+      CGPathAddRoundedRect (p->corners, NULL, bar, round, round);
+    }
+  CGPathAddRoundedRect (p->cards, NULL, r, rad, rad);
+  /* The line lies inside the pane, on whole pixels.  */
+  rad = fmax (0, rad - 0.5);
+  CGPathAddRoundedRect (w == p->focus ? p->lit : p->edges, NULL,
+			CGRectInset (r, 0.5, 0.5), rad, rad);
+}
+
+/* Put shape layer *LAYER, made if need be, in PARENT at Z showing
+   PATH, filled with FILL and ruled with STROKE, either of which may be
+   NULL.  Return whether that changed anything.  */
+static BOOL
+ns_pane_layer (CAShapeLayer **layer, CALayer *parent, CGFloat z,
+	       CGPathRef path, CGColorRef fill, CGColorRef stroke)
+{
+  CAShapeLayer *l = *layer;
+
+  if (l && [l superlayer] == parent
+      && CGRectEqualToRect ([l frame], [parent bounds])
+      && [l path] && CGPathEqualToPath ([l path], path)
+      && CGColorEqualToColor ([l fillColor], fill)
+      && CGColorEqualToColor ([l strokeColor], stroke))
+    return NO;
+  if (!l)
+    {
+      l = *layer = [[CAShapeLayer alloc] init];
+      [l setFillRule: kCAFillRuleEvenOdd];
+      [l setLineWidth: 1];
+      [l setZPosition: z];
+    }
+  if ([l superlayer] != parent)
+    {
+      [l removeFromSuperlayer];
+      [parent addSublayer: l];
+    }
+  [l setFrame: [parent bounds]];
+  [l setPath: path];
+  [l setFillColor: fill];
+  [l setStrokeColor: stroke];
+  return YES;
+}
+
+/* Return the card pane W is framed as, in the view's coordinates: the
+   pane less the dividers that part it from its neighbours, and out by
+   the border's padding.  */
+- (NSRect)paneCard: (struct window *)w
+{
+  NSRect r;
+
+  /* The echo area is a bar across the frame, with a padding above and
+     below of its own.  */
+  if (MINI_WINDOW_P (w))
+    return NSInsetRect (NSMakeRect (WINDOW_LEFT_EDGE_X (w),
+				    WINDOW_TOP_EDGE_Y (w),
+				    WINDOW_PIXEL_WIDTH (w),
+				    WINDOW_PIXEL_HEIGHT (w)),
+			-panePad, -paneEchoPad);
+  r = NSInsetRect
+    (NSMakeRect (WINDOW_LEFT_EDGE_X (w), WINDOW_TOP_EDGE_Y (w),
+		 WINDOW_PIXEL_WIDTH (w) - WINDOW_RIGHT_DIVIDER_WIDTH (w),
+		 WINDOW_PIXEL_HEIGHT (w) - WINDOW_BOTTOM_DIVIDER_WIDTH (w)),
+     -panePad, -panePad);
+  /* Below, the padding may be less: a mode line sits low in its card.  */
+  r.size.height += panePadBelow - panePad;
+  return r;
+}
+
+- (void)setPaneBorder: (double)radius padding: (double)pad
+		below: (double)below echo: (double)echo
+		color: (NSColor *)color focus: (NSColor *)focus
+{
+  paneBorder = radius >= 0;
+  paneRadius = radius;
+  panePad = pad;
+  panePadBelow = below;
+  paneEchoPad = echo;
+  [color retain];
+  [paneColor release];
+  paneColor = color;
+  [focus retain];
+  [paneFocusColor release];
+  paneFocusColor = focus;
+  [self updatePaneBorder];
+  /* The corners are rounded as the frame is drawn.  */
+  if (emacsframe && FRAME_VISIBLE_P (emacsframe))
+    SET_FRAME_GARBAGED (emacsframe);
+}
+
+
+/* Frame each pane in a rounded border (`ns-pane-border'), so that the
+   panes read as cards with the dividers as the gaps between them.
+   Emacs draws a pane square, so `roundPaneCorners:' repaints its
+   corners outside the border as the gaps are.  The focused pane's border
+   takes a colour of its own while there is more than one pane.
+   Called after every redisplay; it does nothing unless a pane or a
+   colour changed.  */
+- (BOOL)updatePaneBorder
+{
+  struct frame *f = emacsframe;
+  struct ns_pane_paths p;
+  CALayer *frameLayer;
+  NSColor *edge, *lit;
+  Lisp_Object sel;
+  BOOL changed;
+
+  if (!f || (!paneBorder && !paneEdges))
+    return NO;
+  p.view = self;
+  p.frameView = [[[self window] contentView] superview];
+  frameLayer = [p.frameView layer];
+  if (!frameLayer)
+    return NO;
+  p.radius = paneRadius;
+  p.pad = panePad;
+  p.echo = paneEchoPad;
+  p.glass = 0;
+  p.focus = NULL;
+  sel = FRAME_SELECTED_WINDOW (f);
+  /* Typing in the minibuffer leaves its pane in focus.  */
+  if (WINDOW_LIVE_P (sel) && MINI_WINDOW_P (XWINDOW (sel))
+      && WINDOW_LIVE_P (minibuf_selected_window)
+      && XFRAME (WINDOW_FRAME (XWINDOW (minibuf_selected_window))) == f)
+    sel = minibuf_selected_window;
+  if (WINDOW_LIVE_P (sel)
+      && WINDOWP (XWINDOW (FRAME_ROOT_WINDOW (f))->contents))
+    p.focus = XWINDOW (sel);
+  p.corners = CGPathCreateMutable ();
+  p.edges = CGPathCreateMutable ();
+  p.lit = CGPathCreateMutable ();
+  p.cards = CGPathCreateMutable ();
+  /* Child frames and tooltips are not split into panes.  */
+  if (paneBorder && !FRAME_PARENT_FRAME (f) && !FRAME_TOOLTIP_P (f))
+    ns_pane_paths_add (FRAME_ROOT_WINDOW (f), &p);
+
+  edge = (paneColor ? paneColor
+	  : ns_cached_color (FRAME_FOREGROUND_PIXEL (f), 0.18));
+  lit = (paneFocusColor
+	 ? ([paneFocusColor alphaComponent] > 0 ? paneFocusColor : edge)
+	 : FRAME_CURSOR_COLOR (f) ? (NSColor *) FRAME_CURSOR_COLOR (f) : edge);
+
+  [CATransaction begin];
+  [CATransaction setDisableActions: YES];
+  /* Over the text, and over the fade of unfocused panes too.  */
+  changed = ns_pane_layer (&paneEdges, frameLayer, 0.35, p.edges,
+			   NULL, [edge CGColor]);
+  changed |= ns_pane_layer (&paneFocus, frameLayer, 0.36, p.lit,
+			    NULL, [lit CGColor]);
+  /* The fade of unfocused panes (`ns-dim-unfocused') keeps to the
+     cards, leaving the gaps between them alone.  */
+  if (paneDim)
+    {
+      CAShapeLayer *mask = (CAShapeLayer *) [paneDim mask];
+
+      if (!paneBorder)
+	{
+	  changed |= mask != nil;
+	  [paneDim setMask: nil];
+	}
+      else if (!mask || !CGPathEqualToPath ([mask path], p.cards)
+	       || !CGRectEqualToRect ([mask frame], [frameLayer bounds]))
+	{
+	  if (!mask)
+	    {
+	      mask = [CAShapeLayer layer];
+	      [paneDim setMask: mask];
+	    }
+	  [mask setFrame: [frameLayer bounds]];
+	  [mask setPath: p.cards];
+	  changed = YES;
+	}
+    }
+  /* `ns-glass': one more sheet behind the tabs.  */
+  if (glassKind && glassTabsAbove >= 0 && paneBorder
+      && !FRAME_PARENT_FRAME (f) && !FRAME_TOOLTIP_P (f))
+    {
+      Emacs_Rectangle tabs;
+
+      if (tab_bar_tabs_rect (f, &tabs)
+	  && tabs.height - glassTabsAbove - glassTabsBelow >= 4)
+	{
+	  NSRect t = NSMakeRect (tabs.x, tabs.y + glassTabsAbove, tabs.width,
+				 (tabs.height - glassTabsAbove
+				  - glassTabsBelow));
+
+	  [self placeGlass: p.glass++
+			at: [self convertRect: t toView: p.frameView]
+		    radius: NSHeight (t) / 2];
+	}
+    }
+  [self trimGlass: p.glass];
+  [CATransaction commit];
+  CGPathRelease (paneCornerPath);
+  paneCornerPath = p.corners;
+  CGPathRelease (p.edges);
+  CGPathRelease (p.lit);
+  CGPathRelease (p.cards);
+  return changed;
+}
+
+
+/* `ns-glass': the system's glass under the panes.  KIND is 0 for none,
+   1 for regular glass and 2 for clear.  The tabs get a sheet too if
+   ABOVE is not negative, that far short of the tab bar above and BELOW
+   short of it below.  */
+- (void)setGlass: (int)kind tabsAbove: (double)above below: (double)below
+{
+  glassKind = kind;
+  glassTabsAbove = above;
+  glassTabsBelow = below;
+  [self updatePaneBorder];
+  if (emacsframe && FRAME_VISIBLE_P (emacsframe))
+    SET_FRAME_GARBAGED (emacsframe);
+}
+
+/* Put the I'th sheet of glass at R in the frame view, with corners of
+   RADIUS.  The sheets are views of the system's, under this one, so
+   that what Emacs draws lies on the glass: they show wherever it has
+   not painted over them (`alpha-background').  */
+- (void)placeGlass: (NSUInteger)i at: (NSRect)r radius: (CGFloat)radius
+{
+#ifdef MAC_OS_VERSION_26_0
+  if (@available (macOS 26.0, *))
+    {
+      NSView *content = [[self window] contentView];
+      NSView *frameView = [content superview];
+      NSGlassEffectView *g;
+      NSGlassEffectViewStyle style = (glassKind == 2
+				      ? NSGlassEffectViewStyleClear
+				      : NSGlassEffectViewStyleRegular);
+
+      if (!glassKind || !frameView)
+	return;
+      if (!paneGlass)
+	paneGlass = [[NSMutableArray alloc] init];
+      while (i >= [paneGlass count])
+	{
+	  g = [[NSGlassEffectView alloc] initWithFrame: r];
+	  [paneGlass addObject: g];
+	  [g release];
+	}
+      g = [paneGlass objectAtIndex: i];
+      /* Full screen moves this view to another window.  */
+      if ([g superview] != frameView)
+	[frameView addSubview: g positioned: NSWindowBelow relativeTo: content];
+      if (!NSEqualRects ([g frame], r))
+	[g setFrame: r];
+      if ([g cornerRadius] != radius)
+	[g setCornerRadius: radius];
+      if ([g style] != style)
+	[g setStyle: style];
+    }
+#endif
+}
+
+/* Take away all but the first COUNT sheets of glass.  */
+- (void)trimGlass: (NSUInteger)count
+{
+  if (!glassKind)
+    count = 0;
+  while ([paneGlass count] > count)
+    {
+      [[paneGlass lastObject] removeFromSuperview];
+      [paneGlass removeLastObject];
+    }
+}
+
+/* Repaint the panes' corners outside their rounded borders in the
+   frame's background, as the gaps between panes are painted, in CTX,
+   the surface the layer is about to show.  It replaces what Emacs drew
+   there, a mode line's corner for one, where a layer over it could not
+   on a translucent frame.  Whatever is drawn to a corner later is
+   repainted before it is shown, since the layer calls this each
+   time.  */
+- (void)roundPaneCorners: (CGContextRef)ctx
+{
+  struct frame *f = emacsframe;
+
+  if (!f || !paneCornerPath || CGPathIsEmpty (paneCornerPath))
+    return;
+  CGContextSaveGState (ctx);
+  CGContextSetBlendMode (ctx, kCGBlendModeCopy);
+  CGContextSetFillColorWithColor
+    (ctx, [ns_background_color (f, FRAME_BACKGROUND_PIXEL (f)) CGColor]);
+  CGContextAddPath (ctx, paneCornerPath);
+  CGContextEOFillPath (ctx);
+  CGContextRestoreGState (ctx);
+}
+
+
+/* Run the content under the title bar (`ns-full-size-content'), which
+   leaves the window's buttons over its top left corner and the tab
+   bar, the first thing drawn, beside them.  */
+- (void)setFullSizeContent: (BOOL)on
+{
+  /* The window a frame made full screen comes back to.  */
+  NSWindow *w = nonfs_window ? nonfs_window : [self window];
+
+  fullSizeContent = on;
+  if (!w || !([w styleMask] & NSWindowStyleMaskTitled)
+      || !([w styleMask] & NSWindowStyleMaskFullSizeContentView) == !on)
+    return;
+  [w setStyleMask: [w styleMask] ^ NSWindowStyleMaskFullSizeContentView];
+  [w setTitleVisibility: on ? NSWindowTitleHidden : NSWindowTitleVisible];
+}
+
+
+/* Under `ns-full-size-content', centre the window's buttons on the
+   tab bar's height, however tall Lisp makes it.  AppKit puts them back
+   whenever it lays the title bar out, so this is called after every
+   redisplay; it does nothing when they are in place.
+   shortcut: they move within the title bar's own view, so a tab bar
+   over about twice its height would push them out of it.  */
+- (void)placeWindowButtons
+{
+  static const NSWindowButton kinds[] =
+    { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
+  NSWindow *w = [self window];
+  int bar = emacsframe ? FRAME_TAB_BAR_HEIGHT (emacsframe) : 0;
+
+  if (!fullSizeContent || bar <= 0
+      || !([w styleMask] & NSWindowStyleMaskFullSizeContentView))
+    return;
+  for (int i = 0; i < 3; i++)
+    {
+      NSButton *b = [w standardWindowButton: kinds[i]];
+      NSRect r = [b frame];
+      /* Level with the tabs, which may lie low in the bar.  */
+      CGFloat y = (bar - NSHeight (r)) / 2 + ns_tab_band_shift ();
+
+      if (![[b superview] isFlipped])
+	y = NSHeight ([[b superview] bounds]) - NSHeight (r) - y;
+      if (b && fabs (NSMinY (r) - y) > 0.5)
+	[b setFrameOrigin: NSMakePoint (NSMinX (r), y)];
+    }
 }
 
 
@@ -13966,6 +14292,10 @@ ns_check_damage_p (void)
         }
 
       [self resolveBands: ~0ULL];
+      /* Corners of panes drawn to since the last display are square
+	 again (`ns-pane-border').  The rest it repaints as they are.  */
+      if ([[self delegate] respondsToSelector: @selector (roundPaneCorners:)])
+	[(EmacsView *) [self delegate] roundPaneCorners: context];
       [self releaseContext];
 
       [CATransaction begin];
@@ -14315,6 +14645,21 @@ syms_of_nsterm (void)
   Fput (Qmeta, Qmodifier_value, make_fixnum (meta_modifier));
   Fput (Qsuper, Qmodifier_value, make_fixnum (super_modifier));
   Fput (Qcontrol, Qmodifier_value, make_fixnum (ctrl_modifier));
+
+ DEFVAR_LISP ("ns-tab-hover-shape", ns_tab_hover_shape,
+     doc: /* Shape of tabs that Lisp draws as pills smaller than their rectangle.
+A list (DX DY RADIUS BELOW): the pill is the tab's rectangle on the tab
+bar brought in by DX pixels at each side, DY above and BELOW below, with
+corners of RADIUS.  Only DY and BELOW are used: for pills that lie low
+in the bar, the window's buttons in a frame with `ns-full-size-content'
+are centred on the pills, not on the bar.  */);
+  ns_tab_hover_shape = Qnil;
+
+ DEFVAR_LISP ("ns-tab-hover", ns_tab_hover,
+     doc: /* Key of the tab-bar item of the tab the pointer is over, or nil.
+`current-tab' or `tab-N', as tab-bar.el names them.  The tab bar is
+redisplayed when it changes, so Lisp that draws the tabs can show it.  */);
+  ns_tab_hover = Qnil;
 
  DEFVAR_LISP ("ns-tab-drop-side", ns_tab_drop_side,
      doc: /* Side of the windows the last dragged tab or row was dropped on.
