@@ -9598,6 +9598,16 @@ Parameters not saved by `current-window-configuration' or
 respectively are not installed by `window-state-put'.  */);
   Vwindow_persistent_parameters = list1 (Fcons (Qclone_of, Qt));
 
+  DEFVAR_INT ("window-bottommost-divider-width",
+	      window_bottommost_divider_width,
+	      doc: /* Width in pixels of the bottom divider of a frame's lowest windows.
+Those are the windows just above the minibuffer window.  A negative
+number means the frame's `bottom-divider-width', as for any window, and
+the divider is never wider than that.  For frames whose dividers are
+the gaps between panes: below the lowest panes there is no pane to
+part them from.  Set it before the dividers' widths.  */);
+  window_bottommost_divider_width = -1;
+
   DEFVAR_BOOL ("window-resize-pixelwise", window_resize_pixelwise,
 	       doc: /*  Non-nil means resize windows pixelwise.
 This currently affects the functions: `split-window', `maximize-window',

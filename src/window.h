@@ -715,7 +715,12 @@ wset_next_buffers (struct window *w, Lisp_Object val)
 			(WINDOW_XFRAME (W))))->next))			\
     || EQ ((W)->prev, FRAME_ROOT_WINDOW (WINDOW_XFRAME (W)))		\
     || (W)->pseudo_window_p)						\
-   ? 0 : FRAME_BOTTOM_DIVIDER_WIDTH (WINDOW_XFRAME (W)))
+   ? 0									\
+   /* emacs-tuned: `window-bottommost-divider-width'.  */		\
+   : (window_bottommost_divider_width >= 0 && WINDOW_BOTTOMMOST_P (W))	\
+   ? min (window_bottommost_divider_width,				\
+	  FRAME_BOTTOM_DIVIDER_WIDTH (WINDOW_XFRAME (W)))		\
+   : FRAME_BOTTOM_DIVIDER_WIDTH (WINDOW_XFRAME (W)))
 
 /* Return the canonical frame column at which window W starts.
    This includes a left-hand scroll bar, if any.  */
