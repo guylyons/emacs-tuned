@@ -35,6 +35,14 @@ Build tuning (build-macos.sh)
   copied with ditto, which keeps timestamps so that .elc files stay
   newer than their .el.gz.
 
+App icon
+  macOS Liquid Glass icon (EmacsLG1) from jimeh/emacs-liquid-glass-icons
+  v1.1.0: Assets.car and EmacsLG1.icns live alongside upstream Emacs.icns
+  in nextstep/Cocoa/Emacs.base/Contents/Resources/, and
+  nextstep/templates/Info.plist.in sets CFBundleIconName (EmacsLG1) and
+  CFBundleIconFile (EmacsLG1.icns).  Upstream Emacs.icns is left
+  untouched so merges stay clean.
+
 Frame parameters
   alpha-background       Honoured on macOS: background fills take the
                          frame's alpha, text stays solid.

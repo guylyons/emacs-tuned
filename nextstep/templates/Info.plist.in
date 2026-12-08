@@ -643,7 +643,9 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>.
 	<key>CFBundleGetInfoString</key>
 	<string>Emacs @version@ @copyright@</string>
 	<key>CFBundleIconFile</key>
-	<string>Emacs.icns</string>
+	<string>EmacsLG1.icns</string>
+	<key>CFBundleIconName</key>
+	<string>EmacsLG1</string>
 	<key>CFBundleIdentifier</key>
 	<string>org.gnu.Emacs</string>
 	<key>CFBundleInfoDictionaryVersion</key>
