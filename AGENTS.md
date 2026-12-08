@@ -26,13 +26,14 @@ src/window.c, src/window.h, src/xdisp.c and configure.ac.  'git diff 8471e49 --s
 
 Build tuning (build-macos.sh)
   Native compilation ahead of time, tree-sitter, GnuTLS, no D-Bus, and
-  -O2 -mcpu=native for C.  Lisp is native-compiled at -O3 for the
-  local CPU: the script resolves "native" to the real CPU name,
-  because libgccjit rejects "native", and patches that into
-  native-comp-compiler-options in lisp/emacs-lisp/comp.el for the
-  length of the build only.  A trap restores the file, so the tree
-  stays clean for merges.  The app is copied with ditto, which keeps
-  timestamps so that .elc files stay newer than their .el.gz.
+  -O2 for C and -O3 for native-compiled Lisp, both with -mcpu set to
+  this chip, named from sysctl (apple-m5 on an M5) because the
+  compilers detect new chips late and libgccjit rejects "native"; it
+  is patched into native-comp-compiler-options in
+  lisp/emacs-lisp/comp.el for the length of the build only.  A trap
+  restores the file, so the tree stays clean for merges.  The app is
+  copied with ditto, which keeps timestamps so that .elc files stay
+  newer than their .el.gz.
 
 Frame parameters
   alpha-background       Honoured on macOS: background fills take the
