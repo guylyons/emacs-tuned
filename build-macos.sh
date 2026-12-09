@@ -32,6 +32,9 @@ CFLAGS="-O2 -$CCPU -I$JIT/include" \
 LDFLAGS="-L$JIT/lib/gcc/current -L$GCC/lib/gcc/current -Wl,-rpath,$JIT/lib/gcc/current" \
 ./configure --with-ns --with-native-compilation=aot --with-tree-sitter --with-gnutls --without-dbus
 
+# make recopies Cocoa/Emacs.base only when that directory's own mtime changes, so files pulled into
+# Contents/Resources (the app icon) and a regenerated Info.plist would never reach an existing bundle.
+rm -rf nextstep/Emacs.app
 make -j"$(sysctl -n hw.ncpu)"
 make install
 
