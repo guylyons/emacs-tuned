@@ -78,6 +78,7 @@ struct macfont_info
   ScreenFontRef screen_font;
   struct macfont_cache *cache;
   struct macfont_metrics **metrics;
+  unsigned int blank_glyph;
   short metrics_nrows;
   bool_bf synthetic_italic_p : 1;
   bool_bf synthetic_bold_p : 1;
@@ -2786,6 +2787,11 @@ macfont_open (struct frame * f, Lisp_Object entity, int pixel_size)
     macfont_info->color_bitmap_p = 1;
 
   glyph = macfont_get_glyph_for_character (font, ' ');
+  /* Some fonts give the space visible ink.  */
+  macfont_info->blank_glyph
+    = (glyph != kCGFontIndexInvalid && !macfont_info->color_bitmap_p
+       && CGRectIsEmpty (mac_font_get_bounding_rect_for_glyph (macfont, glyph))
+       ? glyph : FONT_INVALID_CODE);
   if (glyph != kCGFontIndexInvalid)
     font->space_width = macfont_glyph_extents (font, glyph, NULL, NULL, 0);
   else
@@ -2964,7 +2970,7 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
   CGRect background_rect;
   CGPoint text_position;
   CGGlyph stack_glyphs[512];
-  CGPoint stack_positions[512];
+  CGPoint stack_positions[countof (stack_glyphs)];
   CGGlyph *glyphs;
   CGPoint *positions;
   CGFloat font_size = CTFontGetSize (macfont_info->macfont);
@@ -2973,7 +2979,7 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
      || macfont_info->antialias == MACFONT_ANTIALIAS_OFF
      || (macfont_info->antialias == MACFONT_ANTIALIAS_DEFAULT
          && font_size <= macfont_antialias_threshold));
-  int len = to - from;
+  int count = to - from, len = 0;
   struct face *face = s->face;
   CGContextRef context;
 
@@ -2986,24 +2992,33 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
     background_rect = CGRectNull;
 
   text_position = CGPointMake (x, -y);
-  glyphs = (len <= 512) ? stack_glyphs : xmalloc (sizeof (CGGlyph) * len);
+  glyphs = (count <= countof (stack_glyphs)
+            ? stack_glyphs : xmalloc (sizeof (CGGlyph) * count));
+  positions = (count <= countof (stack_positions)
+               ? stack_positions : xmalloc (sizeof (CGPoint) * count));
   {
     CGFloat advance_delta = 0;
     int i;
     CGFloat total_width = 0;
 
-    positions = (len <= 512) ? stack_positions : xmalloc (sizeof (CGPoint) * len);
-    for (i = 0; i < len; i++)
+    for (i = from; i < to; i++)
       {
         int width;
+        CGGlyph glyph = s->char2b[i];
 
-        glyphs[i] = s->char2b[from + i];
+        if (glyph == macfont_info->blank_glyph)
+          {
+            eassert (s->font->space_width
+                     == macfont_glyph_extents (s->font, glyph, NULL, NULL, 0));
+            total_width += s->padding_p ? 1 : s->font->space_width;
+            continue;
+          }
+        glyphs[len] = glyph;
         width = (s->padding_p ? 1
-                 : macfont_glyph_extents (s->font, glyphs[i],
+                 : macfont_glyph_extents (s->font, glyph,
                                           NULL, &advance_delta,
                                           no_antialias_p));
-        positions[i].x = total_width + advance_delta;
-        positions[i].y = 0;
+        positions[len++] = CGPointMake (total_width + advance_delta, 0);
         total_width += width;
       }
   }
@@ -3054,7 +3069,7 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
         }
     }
 
-  if (macfont_info->cgfont)
+  if (len > 0 && macfont_info->cgfont)
     {
       CGAffineTransform atfm;
 
@@ -3178,7 +3193,7 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
           CGContextSetFontSize (context, font_size);
         }
 
-      if (radial_halo && !use_ct_draw && len > 0)
+      if (radial_halo && !use_ct_draw)
         {
           static const CGFloat dx[8] = {
             1.0,  0.70710678,  0.0, -0.70710678,
@@ -3190,13 +3205,31 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
           };
           CGContextSaveGState (context);
           CGContextSetFillColorWithColor (context, radial_col);
-          for (int k = 0; k < 8; k++)
+          /* Submit the ring in one call when it fits after the text
+             in the stack buffers.  Keep the tap order for blending.  */
+          if (len <= countof (stack_glyphs) / (1 + countof (dx))
+              && !macfont_info->synthetic_italic_p
+              && !macfont_info->synthetic_bold_p)
             {
-              CGContextSetTextPosition (context,
-                                        text_position.x + dx[k] * radial_r,
-                                        text_position.y + dy[k] * radial_r);
-              CGContextShowGlyphsAtPositions (context, glyphs, positions, len);
+              int j = len;
+              for (int k = 0; k < countof (dx); k++)
+                for (int i = 0; i < len; i++, j++)
+                  {
+                    glyphs[j] = glyphs[i];
+                    positions[j] = CGPointMake (positions[i].x + dx[k] * radial_r,
+                                                dy[k] * radial_r);
+                  }
+              CGContextShowGlyphsAtPositions (context, glyphs + len,
+                                              positions + len, j - len);
             }
+          else
+            for (int k = 0; k < countof (dx); k++)
+              {
+                CGContextSetTextPosition (context,
+                                          text_position.x + dx[k] * radial_r,
+                                          text_position.y + dy[k] * radial_r);
+                CGContextShowGlyphsAtPositions (context, glyphs, positions, len);
+              }
           CGContextRestoreGState (context);
           CGContextSetTextPosition (context, text_position.x, text_position.y);
         }
@@ -3212,11 +3245,8 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
               CGContextSetShadowWithColor (context, CGSizeZero, 0, NULL);
             }
           if (use_ct_draw)
-            {
-              if (len > 0)
-                CTFontDrawGlyphs (macfont_info->macfont, glyphs, positions,
-                                  len, context);
-            }
+            CTFontDrawGlyphs (macfont_info->macfont, glyphs, positions,
+                              len, context);
           else
             CGContextShowGlyphsAtPositions (context, glyphs, positions, len);
         }
@@ -3231,7 +3261,7 @@ macfont_draw (struct glyph_string *s, int from, int to, int x, int y,
 
   unblock_input ();
 
-  return len;
+  return count;
 }
 
 static Lisp_Object

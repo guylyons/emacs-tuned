@@ -7307,6 +7307,14 @@ static const char effect_shader[] =
   "  float2 px = uv0 * u.size;\n"
   /* Zoomed in on a point, which stays where it is.  */
   "  float2 uv = u.centre + (uv0 - u.centre) / (1.0 + u.zoom);\n"
+  /* Between glitches the CRT needs only one sample per lookup.  */
+  "  if (u.tear == 0 && u.blocks == 0 && u.split == 0 && u.focus == 0\n"
+  "      && u.scroll == 0 && u.noise == 0)\n"
+  "    {\n"
+  "      float2 tc = (uv - 0.5) * u.scale + 0.5;\n"
+  "      float4 c = tex.sample (s, tc, level (u.lod));\n"
+  "      return float4 (clamp (c.rgb, 0.0, c.a), c.a);\n"
+  "    }\n"
   /* Tearing: bands of rows slide sideways, plus the odd hairline.  */
   "  float band = floor (uv.y * mix (6.0, 40.0, hash (u.seed, 1, 0))\n"
   "                      + hash (u.seed, 2, 0));\n"
